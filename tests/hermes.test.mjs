@@ -95,3 +95,27 @@ test('A service error, credential leak or redirect cannot appear as a review', a
   await assert.rejects(client.readRun(config, '503'), /503/)
   assert.equal((await client.readRun(config, '404')).phase, 'failed')
 })
+
+test('An archive retry reuses the same session and requires an explicit archive confirmation', async (t) => {
+  const calls = []
+  let archived = false
+  const config = await fixture(t, async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    calls.push([req.method, req.url, JSON.parse(body)])
+    if (req.method === 'POST') {
+      res.writeHead(409).end(JSON.stringify({ error: { code: 'session_exists' } }))
+    } else {
+      res.end(JSON.stringify({ session: { id: 'saved-session', archived } }))
+    }
+  })
+  await assert.rejects(client.prepareArchivedSession(config, 'saved-session'), /did not confirm the session archive/)
+  archived = true
+  await client.prepareArchivedSession(config, 'saved-session')
+  assert.deepEqual(calls, [
+    ['POST', '/p/work/api/sessions', { id: 'saved-session' }],
+    ['PATCH', '/p/work/api/sessions/saved-session', { archived: true }],
+    ['POST', '/p/work/api/sessions', { id: 'saved-session' }],
+    ['PATCH', '/p/work/api/sessions/saved-session', { archived: true }],
+  ])
+})

@@ -1,4 +1,4 @@
-import { type Progress, readRun, startRun } from './hermes.ts'
+import { type Progress, prepareArchivedSession, readRun, startRun } from './hermes.ts'
 import {
   type Action,
   type BatchReply,
@@ -19,7 +19,14 @@ import {
 
 /** Save before and after POST. The tab and the worker can both disappear. */
 type Checkpoint =
-  | { phase: 'queued' | 'submitting'; key: string; pr?: string; options?: ReviewOptions }
+  | {
+      phase: 'queued' | 'submitting'
+      key: string
+      pr?: string
+      options?: ReviewOptions
+      sessionId?: string | null
+      archiveConfirmed?: boolean
+    }
   | { phase: 'running'; runId: string }
   | Extract<Progress, { phase: 'failed' }>
   | (Extract<Progress, { phase: 'complete' }> & { savedAt: number })
@@ -69,17 +76,30 @@ function prepareReview(config: SavedSettings, pr: string, state?: Checkpoint) {
   const { model, effort, speed = '' } = config
   const fallback = defaultPromptFor(pr)
   const prompt = prListUrl(pr) ? config.triagePrompt : config.prompt
+  const key = pending?.key ?? crypto.randomUUID()
   return {
     pr: pending?.pr ?? pr,
-    key: pending?.key ?? crypto.randomUUID(),
+    key,
     options: { model, effort, speed, prompt: pending ? fallback : (prompt ?? fallback), ...pending?.options },
+    // Old checkpoints might already have submitted a body without session_id.
+    sessionId: pending ? (pending.sessionId ?? null) : `review-${key}`,
+    archiveConfirmed: pending?.archiveConfirmed ?? false,
   }
 }
 
 async function startReview(config: SavedSettings, pr: string, state?: Checkpoint): Promise<View> {
   const pending = prepareReview(config, pr, state)
   await saveReview(config, pr, { phase: 'submitting', ...pending })
-  const runId = await startRun({ ...config, ...pending.options }, pending.pr, pending.key)
+  if (pending.sessionId && !pending.archiveConfirmed) {
+    await prepareArchivedSession(config, pending.sessionId)
+    await saveReview(config, pr, { phase: 'submitting', ...pending, archiveConfirmed: true })
+  }
+  const runId = await startRun(
+    { ...config, ...pending.options },
+    pending.pr,
+    pending.key,
+    pending.sessionId ?? undefined,
+  )
   await saveReview(config, pr, { phase: 'running', runId })
   await chrome.alarms.create(pr.toLowerCase(), polling)
   return reviewing

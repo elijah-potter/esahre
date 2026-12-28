@@ -6,8 +6,8 @@ export type Progress =
   | { phase: 'complete'; session: string; text: string }
   | { phase: 'failed'; message: string }
 
-async function request(config: Settings, path: string, init: RequestInit) {
-  const res = await fetch(`${config.api}/v1/runs${path}`, {
+async function request(config: Settings, path: string, init: RequestInit, expected?: 'session-exists' | 'expired-run') {
+  const res = await fetch(`${config.api}${path}`, {
     ...init,
     credentials: 'omit',
     cache: 'no-store',
@@ -20,28 +20,55 @@ async function request(config: Settings, path: string, init: RequestInit) {
   if (res.status === 401) throw new Error('Check the API server key in Settings. Do not use a model provider key.')
   if (res.status === 403)
     throw new Error('Add the exact origin from Settings to API_SERVER_CORS_ORIGINS and restart the Hermes API server.')
-  if (res.status === 404 && path) return { status: 'expired' } as Record<string, unknown>
-  if (res.status === 400)
+  if (res.status === 404 && expected === 'expired-run') return { status: 'expired' } as Record<string, unknown>
+  if (res.status === 400 && path === '/v1/runs')
     throw new Error('Hermes rejected the request. Check the model, thinking effort and speed in Settings.')
-  if (!res.ok) throw new Error(`Hermes returned HTTP ${res.status}. Check the API address or try again.`)
   const data: unknown = await res.json().catch(() => null)
+  if (!res.ok) {
+    if (res.status === 409 && expected === 'session-exists' && data && typeof data === 'object' && 'error' in data) {
+      const { error } = data
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'session_exists') return {}
+    }
+    throw new Error(`Hermes returned HTTP ${res.status}. Check the API address or try again.`)
+  }
   if (!data || typeof data !== 'object') throw new Error('Invalid response. Check the Hermes API address.')
   return data as Record<string, unknown>
 }
 
+/** Prepare a new review's session before any run can add messages to it. */
+export async function prepareArchivedSession(config: Settings, id: string): Promise<void> {
+  const headers = { 'Content-Type': 'application/json' }
+  await request(config, '/api/sessions', { method: 'POST', headers, body: JSON.stringify({ id }) }, 'session-exists')
+  const { session } = await request(config, `/api/sessions/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({ archived: true }),
+  })
+  if (
+    !session ||
+    typeof session !== 'object' ||
+    !('id' in session) ||
+    session.id !== id ||
+    !('archived' in session) ||
+    session.archived !== true
+  ) {
+    throw new Error('Hermes did not confirm the session archive. Check the server version or retry.')
+  }
+}
+
 /** A retry after a lost response must use the same admission key. */
-export async function startRun(config: Settings, url: string, key: string): Promise<string> {
-  const result = await request(config, '', {
+export async function startRun(config: Settings, url: string, key: string, sessionId?: string): Promise<string> {
+  const result = await request(config, '/v1/runs', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
-    body: JSON.stringify(reviewRequest(url, config)),
+    body: JSON.stringify({ ...reviewRequest(url, config), ...(sessionId && { session_id: sessionId }) }),
   })
   if (typeof result.run_id !== 'string' || !result.run_id) throw new Error('Missing Hermes run ID.')
   return result.run_id
 }
 
 export async function readRun(config: Settings, id: string): Promise<Progress> {
-  const run = await request(config, `/${encodeURIComponent(id)}`, { method: 'GET' })
+  const run = await request(config, `/v1/runs/${encodeURIComponent(id)}`, { method: 'GET' }, 'expired-run')
   if (run.run_id && run.run_id !== id) throw new Error('Hermes returned a different run ID.')
   switch (run.status) {
     case 'completed':
