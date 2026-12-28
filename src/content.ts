@@ -4,6 +4,14 @@ import { clearBatchList, syncBatchList } from './batch.ts'
 import styles from './review.css?inline'
 import { type Action, prUrl, type View } from './review.ts'
 
+const reviewLabels: Record<View['phase'], string> = {
+  idle: 'Review with Hermes',
+  running: 'Reviewing…',
+  retry: 'Retry',
+  failed: 'Start new review',
+  complete: 'Review again',
+}
+
 const markdown = new Marked({
   renderer: { html: () => '', image: () => '' },
 })
@@ -94,7 +102,7 @@ function mount(pr: string, anchor: Element, column: boolean) {
     row.append(el)
     return el
   }
-  const review = button('review', 'Review with Hermes')
+  const review = button('review', reviewLabels.idle)
   const open = button('open', 'Open session')
   const options = button('settings', 'Settings')
   row.append(note)
@@ -104,7 +112,7 @@ function mount(pr: string, anchor: Element, column: boolean) {
   function statusText(view: View) {
     if (view.phase === 'complete' && view.savedAt) {
       const saved = new Date(view.savedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-      return `Saved ${saved}`
+      return `Saved ${saved}. Review again after new commits.`
     }
     return 'message' in view && view.message !== 'Reviewing…' ? view.message : ''
   }
@@ -113,13 +121,7 @@ function mount(pr: string, anchor: Element, column: boolean) {
     const running = view.phase === 'running'
     const failed = view.phase === 'failed' || view.phase === 'retry'
     review.disabled = running
-    review.textContent = running
-      ? 'Reviewing…'
-      : failed
-        ? 'Retry'
-        : view.phase === 'complete'
-          ? 'Review again'
-          : 'Review with Hermes'
+    review.textContent = reviewLabels[view.phase]
     review.setAttribute('aria-busy', String(running))
     options.hidden = !failed
     open.hidden = result.hidden = view.phase !== 'complete'

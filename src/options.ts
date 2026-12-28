@@ -1,4 +1,4 @@
-import { defaultReviewPrompt, efforts, permissionsFor, type SavedSettings, settings } from './review.ts'
+import { defaultReviewPrompt, efforts, permissionsFor, type SavedSettings, settings, speeds } from './review.ts'
 
 function required<K extends keyof HTMLElementTagNameMap>(tag: K, id?: string) {
   const selector = id ? `${tag}#${id}` : tag
@@ -20,6 +20,7 @@ const prompt = required('textarea', 'prompt')
 let previous: SavedSettings | undefined
 
 for (const id of efforts) effort.add(new Option(id || 'Hermes default', id))
+for (const [id, label] of Object.entries(speeds)) speed.add(new Option(label, id))
 prompt.value = defaultReviewPrompt
 required('code', 'origin').textContent = `chrome-extension://${chrome.runtime.id}`
 
@@ -65,7 +66,7 @@ form.addEventListener('submit', async (event) => {
     const origins = permissionsFor(next)
     // Chrome requires the permission request to originate in the submit gesture.
     if (!(await chrome.permissions.request({ origins }))) {
-      throw new Error('Chrome needs access to the selected Hermes addresses. Settings did not change.')
+      throw new Error('Select Save settings and allow Chrome to access the selected Hermes addresses.')
     }
     const stale = previous ? permissionsFor(previous).filter((old) => !origins.includes(old)) : []
     const scope =
@@ -74,7 +75,7 @@ form.addEventListener('submit', async (event) => {
     await chrome.storage.local.set({ config })
     populate(config)
     status.className = ''
-    status.textContent = 'Settings saved.'
+    status.textContent = 'Settings saved. Refresh open GitHub tabs to load the extension.'
     if (stale.length) {
       await chrome.permissions.remove({ origins: stale }).catch(() => {
         status.textContent = 'Saved. Remove the old host permission in Chrome.'

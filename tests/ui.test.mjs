@@ -31,13 +31,7 @@ async function page(t, html, url) {
   return dom.window
 }
 
-test('GitHub navigation mounts one control and drops a late result for a different PR', async (t) => {
-  const win = await page(
-    t,
-    '<main><div data-component="PageHeader"><h1>Title</h1></div></main>',
-    'https://github.com/Automattic/harper',
-  )
-  const calls = []
+function capturePanels(win) {
   const roots = []
   const attach = win.Element.prototype.attachShadow
   win.Element.prototype.attachShadow = function (opts) {
@@ -45,6 +39,27 @@ test('GitHub navigation mounts one control and drops a late result for a differe
     roots.push(root)
     return root
   }
+  return roots
+}
+
+function captureButtons(win) {
+  const clickHandlers = new Map()
+  const on = win.HTMLButtonElement.prototype.addEventListener
+  win.HTMLButtonElement.prototype.addEventListener = function (name, listener, opts) {
+    if (name === 'click') clickHandlers.set(this.className || this.textContent, { element: this, listener })
+    return on.call(this, name, listener, opts)
+  }
+  return clickHandlers
+}
+
+test('GitHub navigation mounts one control and drops a late result for a different PR', async (t) => {
+  const win = await page(
+    t,
+    '<main><div data-component="PageHeader"><h1>Title</h1></div></main>',
+    'https://github.com/Automattic/harper',
+  )
+  const calls = []
+  const roots = capturePanels(win)
   win.chrome = { runtime: { sendMessage: (req) => new Promise((resolve) => calls.push({ ...req, resolve })) } }
   win.eval(await bundle('src/content.ts'))
   assert.equal(calls.length, 0)
@@ -181,6 +196,8 @@ test('Remote options request only the API host, restrict storage, and never copy
   field('web').value = 'https://web.example'
   field('key').value = 'fixture-only'
   field('effort').value = 'high'
+  field('speed').value = 'priority'
+  field('prompt').value = 'Check tests.'
   field('model').value = 'model-a'
   const save = async () => {
     win.document.querySelector('form').requestSubmit()
@@ -193,23 +210,92 @@ test('Remote options request only the API host, restrict storage, and never copy
   assert.deepEqual(origins, ['https://server.example:9111/*', 'https://server.example:9111/*'])
   assert.equal(saved.web, 'https://web.example')
   assert.equal(saved.effort, 'high')
+  assert.equal(saved.speed, 'priority')
+  assert.equal(saved.prompt, 'Check tests.')
   assert.equal(saved.model, 'model-a')
   assert.equal(saved.key, 'fixture-only')
-  assert.ok(saved.scope)
+  const scope = saved.scope
+  assert.ok(scope)
+  field('speed').value = ''
+  field('prompt').value = ''
+  await save()
+  assert.equal(saved.scope, scope)
+  assert.equal(saved.prompt, undefined)
+  assert.match(field('prompt').value, /simplicity and verifiability/)
   field('api').value = 'https://elsewhere.example'
   field('api').dispatchEvent(new win.Event('input', { bubbles: true }))
   assert.equal(field('key').value, '')
 })
 
+test('A Markdown fence around an entire review does not hide formatted text or code', async (t) => {
+  const win = await page(t, '<main><h1>Title</h1></main>', pr)
+  const panels = capturePanels(win)
+  const text = '```markdown\n## Summary\n\nUse `const`.\n```'
+  win.chrome = { runtime: { sendMessage: async () => ({ phase: 'complete', text }) } }
+  win.eval(await bundle('src/content.ts'))
+  await delay(5)
+  const result = panels[0].querySelector('article')
+  assert.equal(result.querySelector('h2').textContent, 'Summary')
+  assert.equal(result.querySelector('code').textContent, 'const')
+})
+
+test('The PR list queues only selected reviews and disables saved and queued rows', async (t) => {
+  const states = { [pr]: 'idle', [`${pr}1`]: 'complete' }
+  const links = Object.keys(states).map(
+    (url) => `<li><a data-testid="listitem-title-link" href="${url}">Title</a></li>`,
+  )
+  const win = await page(t, `<ul role="list">${links.join('')}</ul>`, 'https://github.com/Automattic/harper/pulls')
+  const panels = capturePanels(win)
+  const buttons = captureButtons(win)
+  const starts = []
+  win.chrome = {
+    runtime: {
+      sendMessage: async ({ action, prs }) => {
+        if (action === 'batch-start') {
+          starts.push([...prs])
+          states[pr] = 'queued'
+          return { states, queued: 1 }
+        }
+        return { states }
+      },
+    },
+  }
+  win.eval(await bundle('src/content.ts'))
+  await delay(5)
+  const [controls, first, saved] = panels
+  const { element, listener } = buttons.get('Review selected')
+  assert.ok(element.disabled && saved.querySelector('input').disabled)
+  first.querySelector('input').click()
+  assert.ok(!element.disabled)
+  element.click()
+  assert.deepEqual(starts, [])
+  await listener({ isTrusted: true })
+  assert.deepEqual(starts, [[pr]])
+  assert.ok(element.disabled && first.querySelector('input').disabled)
+  assert.match(controls.querySelector('[role=status]').textContent, /1 queued/)
+})
+
+test('Retry reconnects an interrupted request but a terminal failure offers a new review', async (t) => {
+  const win = await page(t, '<main><h1>Title</h1></main>', pr)
+  const buttons = captureButtons(win)
+  const views = [
+    { phase: 'retry', message: 'Interrupted' },
+    { phase: 'failed', message: 'Expired' },
+  ]
+  win.chrome = { runtime: { sendMessage: async () => views.shift() } }
+  win.eval(await bundle('src/content.ts'))
+  await delay(5)
+  const { element, listener } = buttons.get('review')
+  assert.equal(element.textContent, 'Retry')
+  listener({ isTrusted: true })
+  await delay(5)
+  assert.equal(element.textContent, 'Start new review')
+})
+
 test('The controls require deliberate clicks, poll to completion, and open without another review', async (t) => {
   const win = await page(t, '<main><h1>Title</h1></main>', pr)
   const requests = []
-  const clickHandlers = new Map()
-  const on = win.HTMLButtonElement.prototype.addEventListener
-  win.HTMLButtonElement.prototype.addEventListener = function (name, listener, opts) {
-    if (name === 'click') clickHandlers.set(this.className, { element: this, listener })
-    return on.call(this, name, listener, opts)
-  }
+  const clickHandlers = captureButtons(win)
   let poll
   const realTimeout = win.setTimeout.bind(win)
   win.setTimeout = (fn, delay) => {

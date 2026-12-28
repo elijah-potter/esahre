@@ -17,10 +17,12 @@ async function request(config: Settings, path: string, init: RequestInit) {
   }).catch(() => {
     throw new Error('Cannot reach Hermes. Check the API address and connection.')
   })
-  if (res.status === 401) throw new Error('Check the Hermes API key in Settings.')
-  if (res.status === 403) throw new Error('Allow the extension origin shown in Settings on the Hermes API server.')
+  if (res.status === 401) throw new Error('Check the API server key in Settings. Do not use a model provider key.')
+  if (res.status === 403)
+    throw new Error('Add the exact origin from Settings to API_SERVER_CORS_ORIGINS and restart the Hermes API server.')
   if (res.status === 404 && path) return { status: 'expired' } as Record<string, unknown>
-  if (res.status === 400) throw new Error('Hermes rejected the request. Check the model and thinking effort.')
+  if (res.status === 400)
+    throw new Error('Hermes rejected the request. Check the model, thinking effort and speed in Settings.')
   if (!res.ok) throw new Error(`Hermes returned HTTP ${res.status}. Check the API address or try again.`)
   const data: unknown = await res.json().catch(() => null)
   if (!data || typeof data !== 'object') throw new Error('Invalid response. Check the Hermes API address.')
@@ -55,7 +57,7 @@ export async function readRun(config: Settings, id: string): Promise<Progress> {
     case 'unknown':
       return { phase: 'running', message: 'Check this run in Hermes. Its status is uncertain.' }
     case 'waiting_for_approval':
-      return { phase: 'running', message: 'Waiting for approval in Hermes.' }
+      return { phase: 'running', message: 'Waiting for approval. Approve or reject the request in Hermes.' }
     case 'queued':
     case 'started':
     case 'running':
@@ -64,8 +66,8 @@ export async function readRun(config: Settings, id: string): Promise<Progress> {
     case 'expired':
     case 'cancelled':
     case 'failed':
-      return { phase: 'failed', message: `Review ${run.status}. Check Hermes or try again.` }
+      return { phase: 'failed', message: `Review ${run.status}. Check Hermes before starting a new review.` }
     default:
-      return { phase: 'failed', message: 'Unknown review status. Check Hermes before retrying.' }
+      return { phase: 'failed', message: 'Unknown review status. Check Hermes before starting a new review.' }
   }
 }

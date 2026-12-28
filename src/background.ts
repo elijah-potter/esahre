@@ -3,6 +3,8 @@ import {
   type Action,
   type BatchReply,
   batchLimit,
+  canQueue,
+  defaultReviewPrompt,
   hostPattern,
   type ListState,
   prListRepo,
@@ -14,19 +16,33 @@ import {
 } from './review.ts'
 import { openSession } from './session.ts'
 
-type SavedReview = Extract<Progress, { phase: 'complete' }> & { savedAt: number }
-type Pending = { key: string; pr?: string; options?: ReviewOptions }
-
 /** Save before and after POST. The tab and the worker can both disappear. */
 type Checkpoint =
-  | ({ phase: 'queued' } & Pending)
-  | ({ phase: 'submitting' } & Pending)
+  | { phase: 'queued' | 'submitting'; key: string; pr?: string; options?: ReviewOptions }
   | { phase: 'running'; runId: string }
   | Extract<Progress, { phase: 'failed' }>
-  | SavedReview
+  | (Extract<Progress, { phase: 'complete' }> & { savedAt: number })
 
-function reviewView({ text, savedAt }: SavedReview): View {
-  return { phase: 'complete', text, savedAt }
+const polling = { periodInMinutes: 0.5, persistAcrossSessions: true }
+const reviewing = { phase: 'running', message: 'Reviewing…' } as const
+const accessDenied = 'Save Settings to allow access to the Hermes API.'
+const hasApiAccess = (config: SavedSettings) => chrome.permissions.contains({ origins: [hostPattern(config.api)] })
+
+function reviewView(state?: Checkpoint): View {
+  switch (state?.phase) {
+    case 'complete':
+      return { phase: 'complete', text: state.text, savedAt: state.savedAt }
+    case 'queued':
+      return { phase: 'running', message: 'Queued for review.' }
+    case 'submitting':
+      return { phase: 'retry', message: 'Request interrupted. Retry to reconnect.' }
+    case 'running':
+      return reviewing
+    case 'failed':
+      return state
+    default:
+      return { phase: 'idle' }
+  }
 }
 
 const local = chrome.storage.local
@@ -39,14 +55,40 @@ async function getConfig(): Promise<SavedSettings | undefined> {
 }
 
 const slotFor = (config: SavedSettings, pr: string) => `${config.scope}:${pr.toLowerCase()}`
-const reviewOptions = ({ model, effort, speed = '', prompt = '' }: SavedSettings): ReviewOptions => ({
-  model,
-  effort,
-  speed,
-  prompt,
-})
-const pendingOptions = (config: SavedSettings, pending?: Pending): ReviewOptions =>
-  pending ? { ...reviewOptions(config), prompt: '', ...pending.options } : reviewOptions(config)
+
+async function loadReview(config: SavedSettings, pr: string) {
+  const slot = slotFor(config, pr)
+  return (await local.get(slot))[slot] as Checkpoint | undefined
+}
+
+const saveReview = (config: SavedSettings, pr: string, state: Checkpoint) => local.set({ [slotFor(config, pr)]: state })
+
+function prepareReview(config: SavedSettings, pr: string, state?: Checkpoint) {
+  const pending = state?.phase === 'submitting' || state?.phase === 'queued' ? state : undefined
+  const { model, effort, speed = '', prompt = defaultReviewPrompt } = config
+  return {
+    pr: pending?.pr ?? pr,
+    key: pending?.key ?? crypto.randomUUID(),
+    options: { model, effort, speed, prompt: pending ? defaultReviewPrompt : prompt, ...pending?.options },
+  }
+}
+
+async function startReview(config: SavedSettings, pr: string, state?: Checkpoint): Promise<View> {
+  const pending = prepareReview(config, pr, state)
+  await saveReview(config, pr, { phase: 'submitting', ...pending })
+  const runId = await startRun({ ...config, ...pending.options }, pending.pr, pending.key)
+  await saveReview(config, pr, { phase: 'running', runId })
+  await chrome.alarms.create(pr.toLowerCase(), polling)
+  return reviewing
+}
+
+async function pollReview(config: SavedSettings, pr: string, runId: string): Promise<View> {
+  const progress = await readRun(config, runId)
+  if (progress.phase === 'running') return progress
+  const result = progress.phase === 'complete' ? { ...progress, savedAt: Date.now() } : progress
+  await saveReview(config, pr, result)
+  return reviewView(result)
+}
 
 /** Requests for the same PR share a lock. Only explicitly queued work can start from an alarm. */
 async function handle(action: Action | 'dispatch', pr: string, tab?: SourceTab): Promise<View> {
@@ -55,44 +97,21 @@ async function handle(action: Action | 'dispatch', pr: string, tab?: SourceTab):
     if (tab && action !== 'status') await chrome.runtime.openOptionsPage()
     return { phase: 'idle' }
   }
-  const id = pr.toLowerCase()
-  const slot = slotFor(config, pr)
-  const state = (await local.get(slot))[slot] as Checkpoint | undefined
-  if (action === 'dispatch') action = state?.phase === 'queued' ? 'review' : 'status'
-  const save = (next: Checkpoint) => local.set({ [slot]: next })
+  const state = await loadReview(config, pr)
   if (action === 'open') {
     if (!tab || state?.phase !== 'complete') throw new Error('No saved session for this PR. Refresh the page.')
     await openSession(tab, config.web, state.session)
     return reviewView(state)
   }
+  const statusOnly = action === 'status' || (action === 'dispatch' && state?.phase !== 'queued')
   if (state?.phase === 'complete' && action !== 'again') return reviewView(state)
-  if (action === 'status' && state?.phase !== 'running') {
-    if (!state) return { phase: 'idle' }
-    if (state.phase === 'queued') return { phase: 'running', message: 'Queued for review.' }
-    if (state.phase === 'submitting') return { phase: 'retry', message: 'Request interrupted. Retry to reconnect.' }
-    return state
-  }
-  if (!(await chrome.permissions.contains({ origins: [hostPattern(config.api)] }))) {
-    throw new Error('Save Settings to allow access to the Hermes API.')
-  }
-  if (state?.phase === 'running') {
-    if (action !== 'status') return { phase: 'running', message: 'Reviewing…' }
-    const progress = await readRun(config, state.runId)
-    if (progress.phase === 'running') return progress
-    const result = progress.phase === 'complete' ? { ...progress, savedAt: Date.now() } : progress
-    await save(result)
-    if (tab) await chrome.alarms.clear(id)
-    return result.phase === 'complete' ? reviewView(result) : result
-  }
-  const pending = state?.phase === 'submitting' || state?.phase === 'queued' ? state : undefined
-  const key = pending?.key ?? crypto.randomUUID()
-  const originalPr = pending?.pr ?? pr
-  const options = pendingOptions(config, pending)
-  await save({ phase: 'submitting', key, pr: originalPr, options })
-  const runId = await startRun({ ...config, ...options }, originalPr, key)
-  await save({ phase: 'running', runId })
-  await chrome.alarms.create(id, { periodInMinutes: 0.5, persistAcrossSessions: true })
-  return { phase: 'running', message: 'Reviewing…' }
+  if (statusOnly && state?.phase !== 'running') return reviewView(state)
+  if (!(await hasApiAccess(config))) throw new Error(accessDenied)
+  if (state?.phase !== 'running') return startReview(config, pr, state)
+  if (!statusOnly) return reviewView(state)
+  const view = await pollReview(config, pr, state.runId)
+  if (tab && view.phase !== 'running') await chrome.alarms.clear(pr.toLowerCase())
+  return view
 }
 
 // Work queued by an explicit batch click can start after the list tab closes.
@@ -108,6 +127,14 @@ chrome.alarms.onAlarm.addListener(({ name: pr }) => {
     })
 })
 
+async function queueReview(config: SavedSettings, pr: string, index: number) {
+  const state = await loadReview(config, pr)
+  if (!canQueue(state?.phase ?? 'idle')) return false
+  await chrome.alarms.create(pr.toLowerCase(), { ...polling, delayInMinutes: (1 + 2 * index) / 60 })
+  await saveReview(config, pr, { phase: 'queued', ...prepareReview(config, pr, state) })
+  return true
+}
+
 async function batch(prs: string[], enqueue: boolean): Promise<BatchReply> {
   const config = await getConfig()
   if (!config) {
@@ -117,37 +144,12 @@ async function batch(prs: string[], enqueue: boolean): Promise<BatchReply> {
   let queued = 0
   let failed = 0
   if (enqueue) {
-    if (!(await chrome.permissions.contains({ origins: [hostPattern(config.api)] }))) {
-      return { states: {}, message: 'Save Settings to allow access to the Hermes API.' }
-    }
-    await Promise.all(
-      prs.map((pr, i) =>
-        navigator.locks
-          .request(pr.toLowerCase(), async () => {
-            const slot = slotFor(config, pr)
-            const state = (await local.get(slot))[slot] as Checkpoint | undefined
-            if (state?.phase === 'queued' || state?.phase === 'running' || state?.phase === 'complete') return
-            await chrome.alarms.create(pr.toLowerCase(), {
-              delayInMinutes: (1 + 2 * i) / 60,
-              periodInMinutes: 0.5,
-              persistAcrossSessions: true,
-            })
-            const pending = state?.phase === 'submitting' ? state : undefined
-            await local.set({
-              [slot]: {
-                phase: 'queued',
-                pr: pending?.pr ?? pr,
-                key: pending?.key ?? crypto.randomUUID(),
-                options: pendingOptions(config, pending),
-              },
-            })
-            queued++
-          })
-          .catch(() => {
-            failed++
-          }),
-      ),
+    if (!(await hasApiAccess(config))) return { states: {}, message: accessDenied }
+    const results = await Promise.allSettled(
+      prs.map((pr, i) => navigator.locks.request(pr.toLowerCase(), () => queueReview(config, pr, i))),
     )
+    queued = results.filter((result) => result.status === 'fulfilled' && result.value).length
+    failed = results.filter((result) => result.status === 'rejected').length
   }
   const records = (await local.get(prs.map((pr) => slotFor(config, pr)))) as Record<string, Checkpoint | undefined>
   const states = Object.fromEntries<ListState>(prs.map((pr) => [pr, records[slotFor(config, pr)]?.phase ?? 'idle']))

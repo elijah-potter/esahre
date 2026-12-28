@@ -1,5 +1,5 @@
 import styles from './review.css?inline'
-import { type BatchReply, batchLimit, type ListState, prListRepo, prUrl } from './review.ts'
+import { type BatchReply, batchLimit, canQueue, type ListState, prListRepo, prUrl } from './review.ts'
 
 const labels: Record<ListState, string> = {
   idle: '',
@@ -9,7 +9,6 @@ const labels: Record<ListState, string> = {
   complete: 'Review ready',
   failed: 'Review failed',
 }
-const isBlocked = (state: ListState) => state === 'queued' || state === 'running' || state === 'complete'
 const titleLinks = 'a[data-testid="listitem-title-link"], .js-issue-row a[id$="_link"]'
 
 function shadow(host: HTMLElement, css: string) {
@@ -41,15 +40,12 @@ function mountList(repo: string, anchor: Element) {
     return [...rows.values()].filter(({ box }) => box.checked && !box.disabled)
   }
 
-  function updateButtons() {
+  function updateButtons(message?: string) {
     const count = selection().length
     button.disabled = busy || count === 0 || count > batchLimit
-    note.textContent =
-      count > batchLimit
-        ? `Select up to ${batchLimit} PRs.`
-        : count
-          ? `${count} selected`
-          : 'Select pull requests to review with Hermes.'
+    if (message) note.textContent = message
+    else if (count > batchLimit) note.textContent = `Select up to ${batchLimit} PRs.`
+    else note.textContent = count ? `${count} selected` : 'Select pull requests to review with Hermes.'
   }
 
   function mountRow(pr: string, link: HTMLAnchorElement) {
@@ -61,7 +57,7 @@ function mountList(repo: string, anchor: Element) {
     const box = document.createElement('input')
     box.type = 'checkbox'
     box.setAttribute('aria-label', `Review PR #${pr.split('/').at(-1)}`)
-    box.addEventListener('change', updateButtons)
+    box.addEventListener('change', () => updateButtons())
     const badge = document.createElement('span')
     badge.hidden = true
     view.append(box, badge)
@@ -73,12 +69,11 @@ function mountList(repo: string, anchor: Element) {
     for (const [pr, state] of Object.entries(reply.states)) {
       const entry = rows.get(pr)
       if (!entry) continue
-      entry.box.disabled = isBlocked(state)
+      entry.box.disabled = !canQueue(state)
       if (entry.box.disabled) entry.box.checked = false
       entry.badge.textContent = labels[state]
       entry.badge.hidden = !labels[state]
     }
-    button.disabled = busy || !selection().length || selection().length > batchLimit
   }
 
   async function refresh() {
@@ -109,20 +104,20 @@ function mountList(repo: string, anchor: Element) {
     const prs = selection().map((entry) => entry.pr)
     busy = true
     revision++
-    button.disabled = true
-    note.textContent = 'Queueing reviews…'
+    updateButtons('Queueing reviews…')
+    let message: string | undefined
     try {
       const reply = (await chrome.runtime.sendMessage({ action: 'batch-start', prs })) as BatchReply
       if (!host.isConnected) return
       apply(reply)
-      note.textContent =
+      message =
         reply.message ??
         (reply.queued ? `${reply.queued} queued. Results appear on each PR.` : 'No new reviews were needed.')
     } catch {
-      note.textContent = 'Could not queue reviews. Refresh the page and retry.'
+      message = 'Could not queue reviews. Refresh the page and retry.'
     } finally {
       busy = false
-      button.disabled = !selection().length || selection().length > batchLimit
+      updateButtons(message)
       void refresh()
     }
   })

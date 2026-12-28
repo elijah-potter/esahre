@@ -49,7 +49,7 @@ test('Runs use bearer auth and an idempotency key, then poll by run ID and retur
   assert.equal(calls[0].key, 'unique-key')
   assert.ok(calls.every((c) => c.auth === 'Bearer test-only'))
   assert.deepEqual(JSON.parse(calls[0].body), {
-    input: `Review this PR for simplicity and verifiablity.\n\n${pr}`,
+    input: `Review this PR for simplicity and verifiability.\n\n${pr}`,
     model: 'm',
     model_options: { reasoning: { effort: 'low' } },
   })
@@ -74,7 +74,7 @@ test('A service error, credential leak or redirect cannot appear as a review', a
     res.writeHead(n, n === 302 ? { location: '/elsewhere' } : {})
     res.end(req.headers.authorization)
   })
-  await assert.rejects(client.readRun(config, '401'), /API key/)
+  await assert.rejects(client.readRun(config, '401'), /API server key/)
   await assert.rejects(client.readRun(config, '403'), /origin/)
   await assert.rejects(client.readRun(config, '302'), (err) => !err.message.includes('test-only'))
   await assert.rejects(client.readRun(config, '503'), /503/)

@@ -13,7 +13,8 @@
     "fix": "biome check --write .",
     "check": "biome check --error-on-warnings . && tsc --noEmit",
     "test": "node --test tests/*.test.mjs",
-    "build": "npm run check && vite build"
+    "build": "npm run check && vite build",
+    "postbuild": "echo In chrome://extensions, enable Developer mode and select Load unpacked for dist/. To update, reload from the same folder and refresh GitHub."
   },
   "dependencies": {
     "dompurify": "3.5.1",

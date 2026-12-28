@@ -22,7 +22,10 @@ const alarms = new Map()
 let config
 function area(data) {
   return {
-    get: async (key) => structuredClone(key == null ? data : { [key]: data[key] }),
+    get: async (key) => {
+      const keys = Array.isArray(key) ? key : [key]
+      return structuredClone(key == null ? data : Object.fromEntries(keys.map((k) => [k, data[k]])))
+    },
     set: async (obj) => {
       Object.assign(data, structuredClone(obj))
     },
@@ -77,20 +80,40 @@ test.beforeEach(async () => {
   opened.length = 0
   alarms.clear()
   onAlarm = undefined
+  config = {
+    scope: 'A',
+    api: 'https://api.example',
+    web: 'https://chat.example',
+    key: 'test-only',
+    model: '',
+    effort: '',
+  }
 })
 
-function send(action, override = {}, url = pr, currentUrl = override.url ?? sender.url) {
+async function serveHermes(t, respond) {
+  const server = createServer(respond).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  config.api = `http://127.0.0.1:${server.address().port}`
+}
+
+function message(request, override, currentUrl) {
   currentTab = { ...sender.tab, ...override.tab, url: currentUrl }
   return new Promise((resolve) => {
-    const keep = handler({ action, pr: url }, { ...sender, ...override }, (reply) => resolve(reply ?? null))
+    const keep = handler(request, { ...sender, ...override }, (reply) => resolve(reply ?? null))
     if (!keep) resolve(null)
   })
 }
 
+const send = (action, override = {}, url = pr, currentUrl = override.url ?? sender.url) =>
+  message({ action, pr: url }, override, currentUrl)
+
+const batch = (action, prs) => message({ action, prs }, {}, 'https://github.com/Automattic/harper/pulls')
+
 test('A worker restart resumes the same review, isolates other PRs and opens the stored session', async (t) => {
   const posts = []
   let polls = 0
-  const server = createServer((req, res) => {
+  await serveHermes(t, (req, res) => {
     if (req.method === 'POST') {
       posts.push(req.headers['idempotency-key'])
       res.end(JSON.stringify({ run_id: 'run-a', status: 'queued' }))
@@ -98,17 +121,7 @@ test('A worker restart resumes the same review, isolates other PRs and opens the
       polls++
       res.end(JSON.stringify({ run_id: 'run-a', session_id: 'sid-b', status: 'completed', output: 'fixture' }))
     }
-  }).listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  t.after(() => server.close())
-  config = {
-    api: `http://127.0.0.1:${server.address().port}`,
-    web: 'https://chat.example',
-    key: 'test-only',
-    model: '',
-    effort: '',
-    scope: 'A',
-  }
+  })
   await import('../src/background.ts?first')
   assert.equal(typeof handler, 'function')
   assert.equal((await send('status')).phase, 'idle')
@@ -143,7 +156,7 @@ test('A worker restart resumes the same review, isolates other PRs and opens the
 
 test('A browser restart restores a completed review and the original session without contacting Hermes', async (t) => {
   const requests = []
-  const server = createServer((req, res) => {
+  await serveHermes(t, (req, res) => {
     requests.push(`${req.method} ${req.url}`)
     res.end(
       JSON.stringify(
@@ -152,17 +165,7 @@ test('A browser restart restores a completed review and the original session wit
           : { status: 'completed', run_id: 'job', session_id: 'chat-id', output: 'Saved result' },
       ),
     )
-  }).listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  t.after(() => server.close())
-  config = {
-    scope: 'saved',
-    api: `http://127.0.0.1:${server.address().port}`,
-    web: 'https://chat.example',
-    key: 'test-only',
-    model: '',
-    effort: '',
-  }
+  })
   await import('../src/background.ts?save')
   assert.equal((await send('review')).phase, 'running')
   const review = await send('status')
@@ -179,7 +182,7 @@ test('A browser restart restores a completed review and the original session wit
 
 test('A closed PR finishes in the background and keeps its response across browser restarts', async (t) => {
   const requests = []
-  const server = createServer((req, res) => {
+  await serveHermes(t, (req, res) => {
     requests.push(`${req.method} ${req.url}`)
     res.end(
       JSON.stringify(
@@ -188,17 +191,7 @@ test('A closed PR finishes in the background and keeps its response across brows
           : { status: 'completed', run_id: 'pending', output: 'Finished while away', session_id: 'same-chat' },
       ),
     )
-  }).listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  t.after(() => server.close())
-  config = {
-    scope: 'pending',
-    api: `http://127.0.0.1:${server.address().port}`,
-    web: 'https://chat.example',
-    key: 'test-only',
-    model: '',
-    effort: '',
-  }
+  })
   await import('../src/background.ts?starting')
   assert.equal((await send('review')).phase, 'running')
   const [alarm] = alarms.values()
@@ -218,25 +211,64 @@ test('A closed PR finishes in the background and keeps its response across brows
   assert.equal(requests.length, 2)
 })
 
+test('A batch accepts at most 25 PRs from the current repository and queues each PR once', async () => {
+  await import('../src/background.ts?batch-limit')
+  const prs = Array.from({ length: 25 }, (_, i) => pr + i)
+  assert.equal(await batch('batch-start', [...prs, pr]), null)
+  assert.equal(await batch('batch-start', [pr, pr.replace('harper', 'other')]), null)
+  assert.deepEqual(await batch('batch-status', [pr]), { states: { [pr]: 'idle' } })
+  assert.equal(alarms.size, 0)
+  assert.equal((await batch('batch-start', [pr, pr.toLowerCase()])).queued, 1)
+  assert.equal((await batch('batch-start', prs)).queued, 25)
+  assert.equal((await batch('batch-start', prs)).queued, 0)
+  assert.equal(alarms.size, 26)
+})
+
+test('A queued review keeps its original prompt and model settings after the list closes', async (t) => {
+  const requests = []
+  await serveHermes(t, async (req, res) => {
+    if (req.method === 'POST') {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      requests.push(JSON.parse(body))
+      res.end(JSON.stringify({ run_id: 'run' }))
+    } else {
+      res.end(JSON.stringify({ status: 'completed', session_id: 'chat', output: 'Ready' }))
+    }
+  })
+  await import('../src/background.ts?batch')
+  config = { ...config, prompt: 'Check tests.', model: 'original', effort: 'low', speed: 'priority' }
+  assert.deepEqual(await batch('batch-start', [pr]), { queued: 1, states: { [pr]: 'queued' } })
+  assert.equal((await send('status')).message, 'Queued for review.')
+  assert.equal(requests.length, 0)
+  assert.ok(!JSON.stringify(store).includes(config.key))
+  config = { ...config, prompt: 'New prompt', model: 'changed', effort: 'high', speed: 'normal' }
+  await import('../src/background.ts?resume-batch')
+  const alarm = alarms.get(pr.toLowerCase())
+  assert.ok(alarm.persistAcrossSessions)
+  await onAlarm(alarm)
+  assert.deepEqual(await batch('batch-start', [pr]), { queued: 0, states: { [pr]: 'running' } })
+  await onAlarm(alarm)
+  assert.deepEqual(await batch('batch-start', [pr]), { queued: 0, states: { [pr]: 'complete' } })
+  assert.equal((await send('status')).text, 'Ready')
+  assert.deepEqual(requests, [
+    {
+      input: `Check tests.\n\n${pr}`,
+      model: 'original',
+      model_options: { reasoning: { effort: 'low' }, service_tier: 'priority' },
+    },
+  ])
+})
+
 test('A stale button in a second tab returns the saved review unless Review again was selected', async (t) => {
   let starts = 0
-  const server = createServer((_req, res) => {
+  await serveHermes(t, (_req, res) => {
     starts++
     res.end(JSON.stringify({ run_id: 'new-run' }))
-  }).listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  t.after(() => server.close())
-  config = {
-    scope: 'stale',
-    api: `http://127.0.0.1:${server.address().port}`,
-    web: 'https://chat.example',
-    key: 'test-only',
-    model: '',
-    effort: '',
-  }
+  })
   await import('../src/background.ts?stale')
   assert.equal((await send('status')).phase, 'idle')
-  store[`stale:${pr.toLowerCase()}`] = { phase: 'complete', text: 'From another tab', session: 'keep' }
+  store[`A:${pr.toLowerCase()}`] = { phase: 'complete', text: 'From another tab', session: 'keep' }
   assert.equal((await send('review')).text, 'From another tab')
   assert.equal(starts, 0)
   assert.equal((await send('again')).phase, 'running')
@@ -244,18 +276,10 @@ test('A stale button in a second tab returns the saved review unless Review agai
 })
 
 test('An interrupted cleanup cannot leave a timer polling an already saved review', async () => {
-  config = {
-    scope: 'old',
-    api: 'https://api.example',
-    web: 'https://chat.example',
-    key: 'test-only',
-    model: '',
-    effort: '',
-  }
   await import('../src/background.ts?obsolete')
   const name = pr.toLowerCase()
   const stored = { phase: 'complete', session: 'existing', text: 'done', savedAt: Date.now() }
-  store[`old:${name}`] = stored
+  store[`A:${name}`] = stored
   alarms.set(name, { name })
   await onAlarm({ name })
   assert.equal(alarms.size, 0)
@@ -265,7 +289,7 @@ test('An interrupted cleanup cannot leave a timer polling an already saved revie
 test('A lost admission reuses its key, and a lost poll never resubmits the review', async (t) => {
   const keys = []
   let polls = 0
-  const server = createServer((req, res) => {
+  await serveHermes(t, (req, res) => {
     if (req.method === 'POST') {
       keys.push(req.headers['idempotency-key'])
       if (keys.length === 1) return res.destroy()
@@ -275,17 +299,7 @@ test('A lost admission reuses its key, and a lost poll never resubmits the revie
       if (polls === 1) return res.destroy()
       res.end(JSON.stringify({ run_id: 'recovered', session_id: 'chat', status: 'completed', output: 'ok' }))
     }
-  }).listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  t.after(() => server.close())
-  config = {
-    api: `http://127.0.0.1:${server.address().port}`,
-    web: 'https://web.example',
-    key: 'test-only',
-    model: '',
-    effort: '',
-    scope: 'interrupted',
-  }
+  })
   await import('../src/background.ts?lost')
   assert.equal((await send('review')).phase, 'retry')
   assert.equal((await send('status')).phase, 'retry')
@@ -301,15 +315,9 @@ test('A lost admission reuses its key, and a lost poll never resubmits the revie
 
 test('Local Hermes reuses a signed-in Webapp tab without changing it or accessing its credentials', async () => {
   await import('../src/background.ts?local')
-  config = {
-    scope: 'local',
-    web: 'http://127.0.0.1:9120',
-    api: 'http://127.0.0.1:8642',
-    model: '',
-    effort: '',
-    key: 'test-only',
-  }
-  store[`local:${pr.toLowerCase()}`] = { phase: 'complete', session: 'stored-review', text: 'ok' }
+  config.web = 'http://127.0.0.1:9120'
+  config.api = 'http://127.0.0.1:8642'
+  store[`A:${pr.toLowerCase()}`] = { phase: 'complete', session: 'stored-review', text: 'ok' }
   const calls = []
   const source = { id: 18, index: 0, windowId: 5, groupId: -1, pinned: false, url: `${config.web}/#/existing` }
   const github = { ...sender.tab, index: 4, groupId: -1 }

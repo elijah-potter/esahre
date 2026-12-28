@@ -18,6 +18,8 @@ export function prListRepo(url: string): string | null {
 export type ListState = 'idle' | 'queued' | 'submitting' | 'running' | 'complete' | 'failed'
 export type BatchReply = { states: Record<string, ListState>; queued?: number; message?: string }
 
+export const canQueue = (state: ListState) => state === 'idle' || state === 'failed' || state === 'submitting'
+
 /** Local settings. The worker never passes this object to a GitHub page. */
 export interface Settings {
   api: string
@@ -29,12 +31,13 @@ export interface Settings {
   prompt?: string
 }
 
-export const defaultReviewPrompt = 'Review this PR for simplicity and verifiablity.'
+export const defaultReviewPrompt = 'Review this PR for simplicity and verifiability.'
+const customPrompt = (prompt?: string) => (prompt?.trim() ? prompt : '')
 export type ReviewOptions = Pick<Settings, 'model' | 'effort' | 'speed' | 'prompt'>
 
 export function reviewRequest(pr: string, { model, effort, speed, prompt }: ReviewOptions) {
   return {
-    input: `${prompt?.trim() ? prompt : defaultReviewPrompt}\n\n${pr}`,
+    input: `${customPrompt(prompt) || defaultReviewPrompt}\n\n${pr}`,
     ...(model && { model }),
     ...((effort || speed) && {
       model_options: {
@@ -46,6 +49,8 @@ export function reviewRequest(pr: string, { model, effort, speed, prompt }: Revi
 }
 
 export const efforts = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
+
+export const speeds = { '': 'Hermes default', normal: 'Normal', priority: 'Fast (Priority)', ultrafast: 'Ultrafast' }
 
 export function isLocal(address: string): boolean {
   return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(address).hostname)
@@ -68,11 +73,11 @@ export function settings(fields: Settings): Settings {
   const api = serverBase(fields.api, 'API').replace(/\/v1$/, '')
   const web = serverBase(fields.web, 'Web UI')
   const key = fields.key.trim()
-  if (!/^[!-~]+$/.test(key)) throw new Error('Enter a valid Hermes API key.')
+  if (!/^[!-~]+$/.test(key)) throw new Error('Enter the Hermes API server key without spaces or control characters.')
   if (!efforts.includes(fields.effort)) throw new Error('Select a supported thinking effort.')
   const speed = fields.speed || ''
-  if (!['', 'normal', 'priority', 'ultrafast'].includes(speed)) throw new Error('Select a supported model speed.')
-  const prompt = fields.prompt?.trim() ? fields.prompt : ''
+  if (!Object.hasOwn(speeds, speed)) throw new Error('Select a supported model speed.')
+  const prompt = customPrompt(fields.prompt)
   return {
     api,
     web,

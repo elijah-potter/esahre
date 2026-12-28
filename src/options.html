@@ -29,7 +29,8 @@
           <h2>Hermes connection</h2>
           <label for="api">API address</label>
           <input id="api" type="url" value="http://127.0.0.1:8642" required spellcheck="false">
-          <label for="key">API key</label>
+          <p>Use a Hermes profile with read-only access to the repository. Use HTTPS or HTTP on localhost.</p>
+          <label for="key">Hermes API server key</label>
           <input
             id="key"
             type="password"
@@ -38,16 +39,22 @@
             spellcheck="false"
             required
           >
-          <p>The extension stores this key in the local Chrome profile, not on GitHub.</p>
+          <p>
+            Use the server key, not a model provider key. Chrome stores the key and reviews in this profile. A different
+            API address or key starts a separate review history.
+          </p>
           <label for="web">Web UI address</label>
           <input id="web" type="url" value="http://127.0.0.1:9120" required spellcheck="false">
           <p>
-            Use the same Hermes profile for both addresses. For local Hermes, keep a signed-in
-            <code>hermes webapp</code> tab in this window. Chrome duplicates that tab to preserve sign-in.
+            Use the same Hermes profile for both addresses. For local Hermes, run <code>hermes webapp</code>
+            and keep a signed-in tab in the same window as GitHub. Match its hostname and port exactly.
           </p>
           <details>
             <summary>Allow this extension on the API server</summary>
-            <p>Add this exact origin to <code>API_SERVER_CORS_ORIGINS</code> if Hermes rejects browser requests.</p>
+            <p>
+              Add this exact origin to <code>API_SERVER_CORS_ORIGINS</code>. Keep existing entries. Do not use a
+              wildcard. Restart the API server after changes.
+            </p>
             <code id="origin"></code>
           </details>
         </section>
@@ -64,20 +71,15 @@
             </div>
           </div>
           <label for="speed">Model speed</label>
-          <select id="speed" aria-describedby="speed-help">
-            <option value="">Hermes default</option>
-            <option value="normal">Normal</option>
-            <option value="priority">Fast (Priority)</option>
-            <option value="ultrafast">Ultrafast</option>
-          </select>
+          <select id="speed" aria-describedby="speed-help"></select>
           <p id="speed-help">
             Speed is separate from thinking effort. Faster tiers require provider support and can cost more.
           </p>
           <label for="prompt">Review prompt</label>
           <textarea id="prompt" rows="4" aria-describedby="prompt-help"></textarea>
           <p id="prompt-help">
-            Applies to individual and batch reviews. The extension adds the PR link. Clear this field to restore the
-            default.
+            The extension sends these instructions and the PR link, not the diff. Queued reviews keep their original
+            settings. Clear this field to restore the default prompt.
           </p>
         </section>
         <footer><span id="status" role="status"></span><button type="submit" disabled>Save settings</button></footer>

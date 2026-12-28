@@ -29,7 +29,7 @@ test('Every GitHub PR tab maps to the same PR without queries or fragments', () 
 })
 
 test('The review request preserves the literal prompt and only appends the canonical URL', () => {
-  const input = `Review this PR for simplicity and verifiablity.\n\n${pr}`
+  const input = `Review this PR for simplicity and verifiability.\n\n${pr}`
   assert.equal(typeof review.reviewRequest, 'function')
   assert.deepEqual(review.reviewRequest(pr, { model: '', effort: '' }), { input })
   assert.deepEqual(review.reviewRequest(pr, { model: 'repo/model', effort: 'high' }), {
@@ -37,6 +37,21 @@ test('The review request preserves the literal prompt and only appends the canon
     model: 'repo/model',
     model_options: { reasoning: { effort: 'high' } },
   })
+})
+
+test('A blank prompt restores the default and a custom prompt keeps its formatting', () => {
+  const options = { model: '', effort: '' }
+  const request = (prompt) => review.reviewRequest(pr, { ...options, prompt })
+  assert.deepEqual(request('  \n '), request())
+  assert.deepEqual(request('Check tests.\n  Focus on errors.'), { input: `Check tests.\n  Focus on errors.\n\n${pr}` })
+})
+
+test('Speed selects a service tier independently of thinking effort', () => {
+  const request = (speed, effort = '') => review.reviewRequest(pr, { model: '', effort, speed }).model_options
+  assert.equal(request(''), undefined)
+  assert.deepEqual(request('normal'), { service_tier: null })
+  assert.deepEqual(request('priority'), { service_tier: 'priority' })
+  assert.deepEqual(request('ultrafast', 'high'), { service_tier: 'ultrafast', reasoning: { effort: 'high' } })
 })
 
 test('Server addresses support path prefixes but never carry credentials, queries or unsafe HTTP', () => {
@@ -66,7 +81,7 @@ test('Server addresses support path prefixes but never carry credentials, querie
   ]) {
     for (const field of ['api', 'web']) assert.throws(() => review.settings({ ...defaults, [field]: url }))
   }
-  for (const bad of [{ key: '' }, { key: 'a\nb' }, { effort: 'whatever' }])
+  for (const bad of [{ key: '' }, { key: 'a\nb' }, { effort: 'whatever' }, { speed: 'fast' }])
     assert.throws(() => review.settings({ ...defaults, ...bad }))
 })
 
