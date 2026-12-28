@@ -1,0 +1,27 @@
+#diff-comparison-viewer-container:has(.hermes-pr-review-column) {
+  max-width: none;
+}
+
+:has(> .hermes-pr-review-column) {
+  flex-wrap: nowrap;
+
+  > [data-component="SplitPageLayout.Content"] {
+    flex: 4 1 505px;
+
+    > [data-width="large"] { max-width: none; }
+  }
+
+  > [data-position="end"]:has(> #pr-conversation-sidebar) {
+    flex: 2 1 var(--pane-width-large, 320px);
+    min-width: 0;
+
+    > #pr-conversation-sidebar { width: 100%; }
+  }
+
+  > .hermes-pr-review-column {
+    align-self: flex-start;
+    flex: 8 1 var(--pane-width-large, 320px);
+    margin: 0;
+    order: calc(var(--region-order-pane-end, 3) + 1);
+  }
+}

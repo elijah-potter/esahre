@@ -32,12 +32,21 @@ function answer(text: string): DocumentFragment {
   return result
 }
 
+function place(host: HTMLElement, anchor: Element, column: boolean) {
+  host.classList.toggle('hermes-pr-review-column', column)
+  if (host.previousElementSibling !== anchor) anchor.after(host)
+}
+
 /** One mount owns its timer. A response for a detached PR cannot update the next PR. */
-function mount(pr: string, anchor: Element) {
-  const host = document.createElement('div')
+function mount(pr: string, anchor: Element, column: boolean) {
+  const host = document.createElement('aside')
+  host.setAttribute('aria-label', 'Hermes review')
   const root = host.attachShadow({ mode: 'closed' })
   const style = document.createElement('style')
   style.textContent = styles
+  const heading = document.createElement('h2')
+  heading.className = 'panel-title'
+  heading.textContent = 'Hermes review'
   const row = document.createElement('div')
   const note = document.createElement('span')
   note.setAttribute('role', 'status')
@@ -63,8 +72,8 @@ function mount(pr: string, anchor: Element) {
   const open = button('open', 'Open session')
   const options = button('settings', 'Settings')
   row.append(note)
-  root.append(style, row, result)
-  anchor.after(host)
+  root.append(style, heading, row, result)
+  place(host, anchor, column)
 
   function statusText(view: View) {
     if (view.phase === 'complete' && view.savedAt) {
@@ -113,26 +122,37 @@ function mount(pr: string, anchor: Element) {
   return { pr, host, remove: () => { clearTimeout(timer); host.remove() } }
 }
 
+const wide = window.matchMedia('(min-width: 1280px)')
 let current: ReturnType<typeof mount> | undefined
 function sync() {
   syncBatchList()
   const pr = prUrl(location.href)
-  if (current?.host.isConnected && current.pr === pr) return
-  current?.remove()
-  current = undefined
+  if (current && (!current.host.isConnected || current.pr !== pr)) {
+    current.remove()
+    current = undefined
+  }
   if (!pr) return
-  const anchor = document.querySelector('[data-telemetry-action="pull_requests.header.region"], #partial-discussion-header .gh-header-show')
+  const sidebar = wide.matches && `${location.origin}${location.pathname.replace(/\/$/, '')}` === pr
+    ? document.querySelector('#pr-conversation-sidebar[data-component="SplitPageLayout.Pane"]')?.parentElement
+    : null
+  const pane = sidebar?.matches('[data-position="end"]') &&
+    sidebar.previousElementSibling?.matches('[data-component="SplitPageLayout.Content"]') ? sidebar : null
+  const anchor = pane ?? document.querySelector('[data-telemetry-action="pull_requests.header.region"], #partial-discussion-header .gh-header-show')
     ?? document.querySelector('[data-component="PageHeader"]:has(h1), main h1.gh-header-title, main h1')
-  if (anchor) current = mount(pr, anchor)
+  if (!anchor) return
+  if (current) place(current.host, anchor, !!pane)
+  else current = mount(pr, anchor, !!pane)
 }
 
 const observer = new MutationObserver(sync)
 function watch() {
   observer.observe(document.documentElement, { subtree: true, childList: true })
+  wide.addEventListener('change', sync)
   sync()
 }
 window.addEventListener('pagehide', () => {
   observer.disconnect()
+  wide.removeEventListener('change', sync)
   clearBatchList()
   current?.remove()
   current = undefined

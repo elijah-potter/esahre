@@ -21,6 +21,8 @@ async function bundle(entry) {
 // jsdom uses no live accounts and does not execute any page scripts.
 async function page(t, html, url) {
   const dom = new JSDOM(html, { url, runScripts: 'outside-only', pretendToBeVisual: true })
+  const media = Object.assign(new dom.window.EventTarget(), { matches: true })
+  dom.window.matchMedia = () => media
   t.after(() => {
     dom.window.dispatchEvent(new dom.window.Event('pagehide'))
     dom.window.close()
@@ -68,6 +70,54 @@ test('GitHub navigation mounts one control and drops a late result for a differe
   assert.equal(restored.querySelector('article').textContent.trim(), 'Prior answer')
   assert.equal(restored.querySelector('.open').hidden, false)
   assert.match(restored.querySelector('[role=status]').textContent, /saved/i)
+})
+
+test('The same panel moves between the conversation column and the header fallback', async t => {
+  const win = await page(t, `<main>
+    <h1>Title</h1>
+    <div>
+      <div data-component="SplitPageLayout.Content">Conversation</div>
+      <div data-position="end">
+        <div id="pr-conversation-sidebar" data-component="SplitPageLayout.Pane">Metadata</div>
+      </div>
+    </div>
+  </main>`, pr)
+  const calls = []
+  win.chrome = { runtime: { sendMessage: async request => {
+    calls.push({ ...request })
+    return { phase: 'complete', text: 'Saved review' }
+  } } }
+  win.eval(await bundle('src/content.ts'))
+  const { document } = win
+  const pane = document.querySelector('[data-position="end"]')
+  const header = document.querySelector('h1')
+  const panel = pane.nextElementSibling
+  assert.ok(panel?.matches('aside.hermes-pr-review-column[aria-label="Hermes review"]'))
+
+  const media = win.matchMedia()
+  media.matches = false
+  media.dispatchEvent(new win.Event('change'))
+  assert.equal(header.nextElementSibling, panel)
+  assert.equal(panel.classList.contains('hermes-pr-review-column'), false)
+
+  media.matches = true
+  media.dispatchEvent(new win.Event('change'))
+  assert.equal(pane.nextElementSibling, panel)
+
+  const visit = url => {
+    win.history.pushState({}, '', url)
+    document.dispatchEvent(new win.Event('turbo:load'))
+  }
+  visit(pr + '/files')
+  assert.equal(header.nextElementSibling, panel)
+  visit(pr)
+  assert.equal(pane.nextElementSibling, panel)
+
+  pane.remove()
+  await delay(15)
+  assert.equal(header.nextElementSibling, panel)
+  assert.equal(document.querySelectorAll('aside[aria-label="Hermes review"]').length, 1)
+  assert.deepEqual(calls, [{ action: 'status', pr }])
 })
 
 test('Remote options request only the API host, restrict storage, and never copy the key to another address', async t => {

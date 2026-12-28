@@ -25,9 +25,10 @@ span { color: var(--fgColor-muted, #59636e); font-size: 13px; }
 .error { color: var(--fgColor-danger, #d1242f); }
 article { background: var(--bgColor-default, white); border: 1px solid var(--line); border-radius: 8px; padding: 16px 20px; max-height: 55vh; overflow: auto; overflow-wrap: anywhere; margin-top: 10px; }
 article > :first-child { margin-top: 0; } article > :last-child { margin-bottom: 0; }
+.panel-title { margin: 0 0 8px; }
 h1,h2,h3,h4,h5,h6 { font-size: 1.1em; margin: 1.1em 0 .45em; }
 p,ul,ol,pre,blockquote { margin: 0 0 .8em; } ul,ol { padding-left: 1.6em; } li + li { margin-top: .4em; }
 a { color: var(--link); } blockquote { border-left: 3px solid var(--line); padding-left: 1em; }
 code { font: 90% ui-monospace, Menlo, Consolas, monospace; background: var(--muted); padding: 2px 4px; border-radius: 4px; }
 pre { overflow-x: auto; padding: 12px; border-radius: 6px; background: var(--muted); } pre code { padding: 0; }
-table { border-collapse: collapse; } td, th { border: 1px solid var(--line); padding: 5px 10px; }
+table { display: block; overflow-x: auto; border-collapse: collapse; } td, th { border: 1px solid var(--line); padding: 5px 10px; overflow-wrap: normal; }
