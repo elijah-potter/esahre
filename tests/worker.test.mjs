@@ -91,10 +91,35 @@ test.beforeEach(async () => {
 })
 
 async function serveHermes(t, respond) {
-  const server = createServer(respond).listen(0, '127.0.0.1')
+  const sessions = new Map()
+  const server = createServer(async (req, res) => {
+    if (req.method === 'POST' && req.url === '/api/sessions') {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      const { id } = JSON.parse(body)
+      const existing = sessions.get(id)
+      if (existing) {
+        res.writeHead(409).end(JSON.stringify({ error: { code: 'session_exists' } }))
+      } else {
+        const session = { id, archived: false }
+        sessions.set(id, session)
+        res.writeHead(201).end(JSON.stringify({ session }))
+      }
+    } else if (req.method === 'PATCH' && req.url.startsWith('/api/sessions/')) {
+      const session = sessions.get(req.url.split('/').at(-1))
+      let body = ''
+      for await (const chunk of req) body += chunk
+      assert.deepEqual(JSON.parse(body), { archived: true })
+      session.archived = true
+      res.end(JSON.stringify({ session }))
+    } else {
+      await respond(req, res)
+    }
+  }).listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(() => server.close())
   config.api = `http://127.0.0.1:${server.address().port}`
+  return sessions
 }
 
 function message(request, override, currentUrl) {
@@ -226,7 +251,7 @@ test('A batch accepts at most 25 PRs from the current repository and queues each
 
 test('A queued review keeps its original prompt and model settings after the list closes', async (t) => {
   const requests = []
-  await serveHermes(t, async (req, res) => {
+  const sessions = await serveHermes(t, async (req, res) => {
     if (req.method === 'POST') {
       let body = ''
       for await (const chunk of req) body += chunk
@@ -251,13 +276,17 @@ test('A queued review keeps its original prompt and model settings after the lis
   await onAlarm(alarm)
   assert.deepEqual(await batch('batch-start', [pr]), { queued: 0, states: { [pr]: 'complete' } })
   assert.equal((await send('status')).text, 'Ready')
-  assert.deepEqual(requests, [
-    {
-      input: `Check tests.\n\n${pr}`,
-      model: 'original',
-      model_options: { reasoning: { effort: 'low' }, service_tier: 'priority' },
-    },
-  ])
+  assert.equal(sessions.get(requests[0].session_id)?.archived, true)
+  assert.deepEqual(
+    requests.map(({ session_id, ...body }) => body),
+    [
+      {
+        input: `Check tests.\n\n${pr}`,
+        model: 'original',
+        model_options: { reasoning: { effort: 'low' }, service_tier: 'priority' },
+      },
+    ],
+  )
 })
 
 test('A stale button in a second tab returns the saved review unless Review again was selected', async (t) => {
@@ -288,9 +317,13 @@ test('An interrupted cleanup cannot leave a timer polling an already saved revie
 
 test('A lost admission reuses its key, and a lost poll never resubmits the review', async (t) => {
   const keys = []
+  const bodies = []
   let polls = 0
-  await serveHermes(t, (req, res) => {
+  const sessions = await serveHermes(t, async (req, res) => {
     if (req.method === 'POST') {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      bodies.push(JSON.parse(body))
       keys.push(req.headers['idempotency-key'])
       if (keys.length === 1) return res.destroy()
       res.end(JSON.stringify({ run_id: 'recovered', status: 'queued', replayed: true }))
@@ -304,8 +337,14 @@ test('A lost admission reuses its key, and a lost poll never resubmits the revie
   assert.equal((await send('review')).phase, 'retry')
   assert.equal((await send('status')).phase, 'retry')
   assert.equal(keys.length, 1)
+  assert.equal(sessions.get(bodies[0].session_id)?.archived, true)
+  sessions.get(bodies[0].session_id).archived = false
+  await import('../src/background.ts?retryLost')
   assert.equal((await send('review')).phase, 'running')
   assert.equal(keys[0], keys[1])
+  assert.deepEqual(bodies[0], bodies[1])
+  assert.equal(sessions.size, 1)
+  assert.equal(sessions.get(bodies[0].session_id)?.archived, false)
   assert.equal((await send('status')).phase, 'retry')
   assert.equal((await send('review')).phase, 'running')
   assert.equal((await send('status')).phase, 'complete')
@@ -320,11 +359,11 @@ test('Triage verifies the repository and restores its run without another submis
   const posts = []
   config.prompt = 'Review only.'
   config.triagePrompt = 'Sort by urgency.'
-  await serveHermes(t, async (req, res) => {
+  const sessions = await serveHermes(t, async (req, res) => {
     if (req.method === 'POST') {
       let body = ''
       for await (const chunk of req) body += chunk
-      posts.push(JSON.parse(body).input)
+      posts.push(JSON.parse(body))
       res.end(JSON.stringify({ run_id: 'triage-job' }))
     } else {
       assert.equal(req.url, '/v1/runs/triage-job')
@@ -343,10 +382,34 @@ test('Triage verifies the repository and restores its run without another submis
   assert.equal((await send('status')).phase, 'idle')
   assert.equal((await sendTriage('open')).phase, 'complete')
   assert.equal(opened[0].url, 'https://chat.example/#/triage-chat')
-  assert.deepEqual(posts, [`Sort by urgency.\n\n${triage}`])
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].input, `Sort by urgency.\n\n${triage}`)
+  assert.equal(sessions.get(posts[0].session_id)?.archived, true)
   config.triagePrompt = undefined
   assert.equal((await sendTriage('again')).phase, 'running')
-  assert.equal(posts[1], `Triage all open PRs in the repository linked below.\n\n${triage}`)
+  assert.equal(posts[1].input, `Triage all open PRs in the repository linked below.\n\n${triage}`)
+  assert.notEqual(posts[0].session_id, posts[1].session_id)
+  assert.equal(sessions.get(posts[1].session_id)?.archived, true)
+})
+
+test('An old submission retries with its saved key and without changing its request body', async (t) => {
+  const calls = []
+  const sessions = await serveHermes(t, async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    calls.push([req.url, req.headers['idempotency-key'], JSON.parse(body)])
+    res.end(JSON.stringify({ run_id: 'old-run', replayed: true }))
+  })
+  await import('../src/background.ts?legacySubmission')
+  store[`A:${pr.toLowerCase()}`] = {
+    phase: 'submitting',
+    pr,
+    key: 'old-key',
+    options: { prompt: 'Saved prompt', model: '', effort: '' },
+  }
+  assert.equal((await send('review')).phase, 'running')
+  assert.deepEqual(calls, [['/v1/runs', 'old-key', { input: `Saved prompt\n\n${pr}` }]])
+  assert.equal(sessions.size, 0)
 })
 
 test('Local Hermes opens the session directly without an existing Web UI tab', async () => {
