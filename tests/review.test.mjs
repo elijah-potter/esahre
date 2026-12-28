@@ -1,15 +1,29 @@
-import test from 'node:test'
 import assert from 'node:assert/strict'
+import test from 'node:test'
 import * as review from '../src/review.ts'
 
 const pr = 'https://github.com/Automattic/harper/pull/5331'
 
 test('Every GitHub PR tab maps to the same PR without queries or fragments', () => {
-  for (const suffix of ['', '/', '/files#diff-a', '/commits/abc', '/checks?check_run_id=2', '/changes/abc?x=y', '?w=1#issuecomment-1']) {
+  for (const suffix of [
+    '',
+    '/',
+    '/files#diff-a',
+    '/commits/abc',
+    '/checks?check_run_id=2',
+    '/changes/abc?x=y',
+    '?w=1#issuecomment-1',
+  ]) {
     assert.equal(review.prUrl(pr + suffix), pr)
   }
-  for (const other of ['http://github.com/a/b/pull/1', 'https://github.com.example/a/b/pull/1',
-    'https://github.com/a/b/issues/7', 'https://github.com/a/b/pulls', pr + 'x', 'not a URL']) {
+  for (const other of [
+    'http://github.com/a/b/pull/1',
+    'https://github.com.example/a/b/pull/1',
+    'https://github.com/a/b/issues/7',
+    'https://github.com/a/b/pulls',
+    `${pr}x`,
+    'not a URL',
+  ]) {
     assert.equal(review.prUrl(other), null)
   }
 })
@@ -19,27 +33,52 @@ test('The review request preserves the literal prompt and only appends the canon
   assert.equal(typeof review.reviewRequest, 'function')
   assert.deepEqual(review.reviewRequest(pr, { model: '', effort: '' }), { input })
   assert.deepEqual(review.reviewRequest(pr, { model: 'repo/model', effort: 'high' }), {
-    input, model: 'repo/model', model_options: { reasoning: { effort: 'high' } },
+    input,
+    model: 'repo/model',
+    model_options: { reasoning: { effort: 'high' } },
   })
 })
 
 test('Server addresses support path prefixes but never carry credentials, queries or unsafe HTTP', () => {
   assert.equal(typeof review.settings, 'function')
-  const defaults = { api: 'http://127.0.0.1:8642/v1/', web: 'https://chat.example/app/', key: 'test-only', model: ' model ', effort: 'high' }
-  assert.deepEqual(review.settings(defaults), { ...defaults, api: 'http://127.0.0.1:8642', web: 'https://chat.example/app', model: 'model' })
+  const defaults = {
+    api: 'http://127.0.0.1:8642/v1/',
+    web: 'https://chat.example/app/',
+    key: 'test-only',
+    model: ' model ',
+    effort: 'high',
+  }
+  assert.deepEqual(review.settings(defaults), {
+    ...defaults,
+    api: 'http://127.0.0.1:8642',
+    web: 'https://chat.example/app',
+    model: 'model',
+  })
   assert.equal(review.hostPattern('http://localhost:8642/foo'), 'http://localhost:8642/*')
   assert.equal(review.hostPattern('https://server.example:9111/p/work'), 'https://server.example:9111/*')
-  for (const url of ['http://server.example', 'javascript:void(0)', 'https://a:***@x.net', 'https://x.net/?key=1', 'https://x.net/#/test', '']) {
+  for (const url of [
+    'http://server.example',
+    'javascript:void(0)',
+    'https://a:***@x.net',
+    'https://x.net/?key=1',
+    'https://x.net/#/test',
+    '',
+  ]) {
     for (const field of ['api', 'web']) assert.throws(() => review.settings({ ...defaults, [field]: url }))
   }
-  for (const bad of [{key: ''}, {key: 'a\nb'}, {effort: 'whatever'}]) assert.throws(() => review.settings({ ...defaults, ...bad }))
+  for (const bad of [{ key: '' }, { key: 'a\nb' }, { effort: 'whatever' }])
+    assert.throws(() => review.settings({ ...defaults, ...bad }))
 })
 
 test('Split View targets the configured Webapp and the returned session, not the run', () => {
   assert.equal(typeof review.splitOptions, 'function')
   const source = { id: 42, windowId: 3, pinned: true, splitViewId: -1 }
   assert.deepEqual(review.splitOptions(source, 'https://chat.example/app', 'id#? /1'), {
-    url: 'https://chat.example/app/#/id%23%3F%20%2F1', splitWithTabId: 42, windowId: 3, pinned: true, active: true,
+    url: 'https://chat.example/app/#/id%23%3F%20%2F1',
+    splitWithTabId: 42,
+    windowId: 3,
+    pinned: true,
+    active: true,
   })
   assert.throws(() => review.splitOptions({ ...source, splitViewId: 7 }, 'https://chat.example', 'id'), /split/i)
 })
@@ -47,7 +86,10 @@ test('Split View targets the configured Webapp and the returned session, not the
 test('Settings request both local ports for tab reuse but never extra hosts for remote Web UIs', () => {
   assert.equal(typeof review.permissionsFor, 'function')
   const api = 'http://127.0.0.1:8642'
-  assert.deepEqual(review.permissionsFor({ api, web: 'http://127.0.0.1:9120' }), ['http://127.0.0.1:8642/*', 'http://127.0.0.1:9120/*'])
+  assert.deepEqual(review.permissionsFor({ api, web: 'http://127.0.0.1:9120' }), [
+    'http://127.0.0.1:8642/*',
+    'http://127.0.0.1:9120/*',
+  ])
   assert.deepEqual(review.permissionsFor({ api, web: 'https://chat.example' }), ['http://127.0.0.1:8642/*'])
-  assert.deepEqual(review.permissionsFor({ api, web: api+'/web' }), ['http://127.0.0.1:8642/*'])
+  assert.deepEqual(review.permissionsFor({ api, web: `${api}/web` }), ['http://127.0.0.1:8642/*'])
 })

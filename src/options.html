@@ -1,63 +1,87 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Settings · Hermes PR Review</title>
-  <link rel="stylesheet" href="./options.css">
-  <script type="module" src="./options.ts"></script>
-</head>
-<body>
-  <main>
-    <header>
-      <svg aria-hidden="true" width="44" height="44" viewBox="0 0 44 44" fill="none">
-        <rect width="44" height="44" rx="13" fill="#186441"/>
-        <g stroke="white" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round">
-          <path d="M14 16v12m16 0V18a5 5 0 0 0-5-5h-3m3-3-3 3 3 3"/>
-          <circle cx="14" cy="13" r="3"/><circle cx="14" cy="31" r="3"/><circle cx="30" cy="31" r="3"/>
-        </g>
-      </svg>
-      <div><h1>Hermes PR Review</h1><p>Review pull requests on GitHub without posting a comment.</p></div>
-    </header>
-    <form autocomplete="off">
-      <section>
-        <h2>Hermes connection</h2>
-        <label for="api">API address</label>
-        <input id="api" type="url" value="http://127.0.0.1:8642" required spellcheck="false">
-        <label for="key">API key</label>
-        <input id="key" type="password" placeholder="Hermes API server key" autocomplete="off" spellcheck="false" required>
-        <p>The extension stores this key in the local Chrome profile, not on GitHub.</p>
-        <label for="web">Web UI address</label>
-        <input id="web" type="url" value="http://127.0.0.1:9120" required spellcheck="false">
-        <p>Use the same Hermes profile for both addresses. For local Hermes, keep a signed-in <code>hermes webapp</code> tab in this window. Chrome duplicates that tab to preserve sign-in.</p>
-        <details>
-          <summary>Allow this extension on the API server</summary>
-          <p>Add this exact origin to <code>API_SERVER_CORS_ORIGINS</code> if Hermes rejects browser requests.</p>
-          <code id="origin"></code>
-        </details>
-      </section>
-      <section>
-        <h2>Review settings</h2>
-        <div class="grid">
-          <div><label for="model">Model ID</label>
-            <input id="model" type="text" placeholder="Hermes default" spellcheck="false"></div>
-          <div><label for="effort">Thinking effort</label>
-            <select id="effort"></select></div>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Settings · Hermes PR Review</title>
+    <link rel="stylesheet" href="./options.css">
+    <script type="module" src="./options.ts"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <svg aria-hidden="true" width="44" height="44" viewBox="0 0 44 44" fill="none">
+          <rect width="44" height="44" rx="13" fill="#186441" />
+          <g stroke="white" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round">
+            <path d="M14 16v12m16 0V18a5 5 0 0 0-5-5h-3m3-3-3 3 3 3" />
+            <circle cx="14" cy="13" r="3" />
+            <circle cx="14" cy="31" r="3" />
+            <circle cx="30" cy="31" r="3" />
+          </g>
+        </svg>
+        <div>
+          <h1>Hermes PR Review</h1>
+          <p>Review pull requests on GitHub without posting a comment.</p>
         </div>
-        <label for="speed">Model speed</label>
-        <select id="speed" aria-describedby="speed-help">
-          <option value="">Hermes default</option>
-          <option value="normal">Normal</option>
-          <option value="priority">Fast (Priority)</option>
-          <option value="ultrafast">Ultrafast</option>
-        </select>
-        <p id="speed-help">Speed is separate from thinking effort. Faster tiers require provider support and can cost more.</p>
-        <label for="prompt">Review prompt</label>
-        <textarea id="prompt" rows="4" aria-describedby="prompt-help"></textarea>
-        <p id="prompt-help">Applies to individual and batch reviews. The extension adds the PR link. Clear this field to restore the default.</p>
-      </section>
-      <footer><span id="status" role="status"></span><button type="submit" disabled>Save settings</button></footer>
-    </form>
-  </main>
-</body>
+      </header>
+      <form autocomplete="off">
+        <section>
+          <h2>Hermes connection</h2>
+          <label for="api">API address</label>
+          <input id="api" type="url" value="http://127.0.0.1:8642" required spellcheck="false">
+          <label for="key">API key</label>
+          <input
+            id="key"
+            type="password"
+            placeholder="Hermes API server key"
+            autocomplete="off"
+            spellcheck="false"
+            required
+          >
+          <p>The extension stores this key in the local Chrome profile, not on GitHub.</p>
+          <label for="web">Web UI address</label>
+          <input id="web" type="url" value="http://127.0.0.1:9120" required spellcheck="false">
+          <p>
+            Use the same Hermes profile for both addresses. For local Hermes, keep a signed-in
+            <code>hermes webapp</code> tab in this window. Chrome duplicates that tab to preserve sign-in.
+          </p>
+          <details>
+            <summary>Allow this extension on the API server</summary>
+            <p>Add this exact origin to <code>API_SERVER_CORS_ORIGINS</code> if Hermes rejects browser requests.</p>
+            <code id="origin"></code>
+          </details>
+        </section>
+        <section>
+          <h2>Review settings</h2>
+          <div class="grid">
+            <div>
+              <label for="model">Model ID</label>
+              <input id="model" type="text" placeholder="Hermes default" spellcheck="false">
+            </div>
+            <div>
+              <label for="effort">Thinking effort</label>
+              <select id="effort"></select>
+            </div>
+          </div>
+          <label for="speed">Model speed</label>
+          <select id="speed" aria-describedby="speed-help">
+            <option value="">Hermes default</option>
+            <option value="normal">Normal</option>
+            <option value="priority">Fast (Priority)</option>
+            <option value="ultrafast">Ultrafast</option>
+          </select>
+          <p id="speed-help">
+            Speed is separate from thinking effort. Faster tiers require provider support and can cost more.
+          </p>
+          <label for="prompt">Review prompt</label>
+          <textarea id="prompt" rows="4" aria-describedby="prompt-help"></textarea>
+          <p id="prompt-help">
+            Applies to individual and batch reviews. The extension adds the PR link. Clear this field to restore the
+            default.
+          </p>
+        </section>
+        <footer><span id="status" role="status"></span><button type="submit" disabled>Save settings</button></footer>
+      </form>
+    </main>
+  </body>
 </html>

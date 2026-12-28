@@ -1,4 +1,4 @@
-import { hostPattern, isLocal, splitOptions, type SourceTab } from './review.ts'
+import { hostPattern, isLocal, type SourceTab, splitOptions } from './review.ts'
 
 /** Local Webapp sign-in belongs to a tab. Chrome duplicates it without exposing any credential. */
 export async function openSession(tab: SourceTab, web: string, session: string) {
@@ -9,7 +9,7 @@ export async function openSession(tab: SourceTab, web: string, session: string) 
   }
 
   const candidates = await chrome.tabs.query({ windowId: tab.windowId, url: hostPattern(web) })
-  const source = candidates.find(t => t.url?.split(/[?#]/)[0].replace(/\/+$/, '') === web && !t.pendingUrl)
+  const source = candidates.find((t) => t.url?.split(/[?#]/)[0].replace(/\/+$/, '') === web && !t.pendingUrl)
   if (source?.id == null) throw new Error('Open hermes webapp in this Chrome window, then select Open session again.')
   const copy = await chrome.tabs.duplicate(source.id)
   if (copy?.id == null) throw new Error('Chrome could not duplicate the Hermes tab.')

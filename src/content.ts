@@ -1,8 +1,8 @@
-import { Marked } from 'marked'
 import DOMPurify from 'dompurify'
-import styles from './review.css?inline'
+import { Marked } from 'marked'
 import { clearBatchList, syncBatchList } from './batch.ts'
-import { prUrl, type Action, type View } from './review.ts'
+import styles from './review.css?inline'
+import { type Action, prUrl, type View } from './review.ts'
 
 const markdown = new Marked({
   renderer: { html: () => '', image: () => '' },
@@ -19,9 +19,35 @@ function answer(text: string): DocumentFragment {
   const html = markdown.parse(text, { async: false })
   const result = DOMPurify.sanitize(html, {
     RETURN_DOM_FRAGMENT: true,
-    ALLOWED_TAGS: ['p', 'br', 'a', 'ul', 'li', 'ol', 'strong', 'em', 'pre', 'code', 'blockquote',
-      'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'del', 'hr', 'table', 'thead', 'tbody', 'tr', 'th', 'td'],
-    ALLOWED_ATTR: ['href', 'title', 'start'], ALLOW_DATA_ATTR: false,
+    ALLOWED_TAGS: [
+      'p',
+      'br',
+      'a',
+      'ul',
+      'li',
+      'ol',
+      'strong',
+      'em',
+      'pre',
+      'code',
+      'blockquote',
+      'h1',
+      'h2',
+      'h3',
+      'h4',
+      'h5',
+      'h6',
+      'del',
+      'hr',
+      'table',
+      'thead',
+      'tbody',
+      'tr',
+      'th',
+      'td',
+    ],
+    ALLOWED_ATTR: ['href', 'title', 'start'],
+    ALLOW_DATA_ATTR: false,
   })
   if (!result) throw new Error('Unable to sanitize Markdown.')
   for (const link of result.querySelectorAll('a')) {
@@ -62,7 +88,7 @@ function mount(pr: string, anchor: Element, column: boolean) {
     el.className = action
     el.textContent = label
     el.hidden = action !== 'review'
-    el.addEventListener('click', event => {
+    el.addEventListener('click', (event) => {
       if (event.isTrusted && !el.disabled) void send(action)
     })
     row.append(el)
@@ -87,8 +113,13 @@ function mount(pr: string, anchor: Element, column: boolean) {
     const running = view.phase === 'running'
     const failed = view.phase === 'failed' || view.phase === 'retry'
     review.disabled = running
-    review.textContent = running ? 'Reviewing…' : failed ? 'Retry' :
-      view.phase === 'complete' ? 'Review again' : 'Review with Hermes'
+    review.textContent = running
+      ? 'Reviewing…'
+      : failed
+        ? 'Retry'
+        : view.phase === 'complete'
+          ? 'Review again'
+          : 'Review with Hermes'
     review.setAttribute('aria-busy', String(running))
     options.hidden = !failed
     open.hidden = result.hidden = view.phase !== 'complete'
@@ -96,7 +127,11 @@ function mount(pr: string, anchor: Element, column: boolean) {
     note.className = failed ? 'error' : ''
     result.replaceChildren()
     if (view.phase === 'complete') {
-      try { result.append(answer(view.text)) } catch { result.textContent = view.text }
+      try {
+        result.append(answer(view.text))
+      } catch {
+        result.textContent = view.text
+      }
     }
     if (running && poll) timer = window.setTimeout(() => void send('status'), 2500)
   }
@@ -109,17 +144,26 @@ function mount(pr: string, anchor: Element, column: boolean) {
       display({ phase: 'running', message: 'Reviewing…' }, false)
     }
     try {
-      const view = await chrome.runtime.sendMessage({ action, pr }) as View
+      const view = (await chrome.runtime.sendMessage({ action, pr })) as View
       if (!host.isConnected || pr !== prUrl(location.href)) return
       if (action === 'open' || action === 'settings') {
         note.textContent = statusText(view)
       } else display(view)
     } catch {
       if (host.isConnected) display({ phase: 'retry', message: 'Refresh the page to reconnect the extension.' })
-    } finally { busy = false }
+    } finally {
+      busy = false
+    }
   }
   void send('status')
-  return { pr, host, remove: () => { clearTimeout(timer); host.remove() } }
+  return {
+    pr,
+    host,
+    remove: () => {
+      clearTimeout(timer)
+      host.remove()
+    },
+  }
 }
 
 const wide = window.matchMedia('(min-width: 1280px)')
@@ -132,13 +176,21 @@ function sync() {
     current = undefined
   }
   if (!pr) return
-  const sidebar = wide.matches && `${location.origin}${location.pathname.replace(/\/$/, '')}` === pr
-    ? document.querySelector('#pr-conversation-sidebar[data-component="SplitPageLayout.Pane"]')?.parentElement
-    : null
-  const pane = sidebar?.matches('[data-position="end"]') &&
-    sidebar.previousElementSibling?.matches('[data-component="SplitPageLayout.Content"]') ? sidebar : null
-  const anchor = pane ?? document.querySelector('[data-telemetry-action="pull_requests.header.region"], #partial-discussion-header .gh-header-show')
-    ?? document.querySelector('[data-component="PageHeader"]:has(h1), main h1.gh-header-title, main h1')
+  const sidebar =
+    wide.matches && `${location.origin}${location.pathname.replace(/\/$/, '')}` === pr
+      ? document.querySelector('#pr-conversation-sidebar[data-component="SplitPageLayout.Pane"]')?.parentElement
+      : null
+  const pane =
+    sidebar?.matches('[data-position="end"]') &&
+    sidebar.previousElementSibling?.matches('[data-component="SplitPageLayout.Content"]')
+      ? sidebar
+      : null
+  const anchor =
+    pane ??
+    document.querySelector(
+      '[data-telemetry-action="pull_requests.header.region"], #partial-discussion-header .gh-header-show',
+    ) ??
+    document.querySelector('[data-component="PageHeader"]:has(h1), main h1.gh-header-title, main h1')
   if (!anchor) return
   if (current) place(current.host, anchor, !!pane)
   else current = mount(pr, anchor, !!pane)

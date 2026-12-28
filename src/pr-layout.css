@@ -8,14 +8,18 @@
   > [data-component="SplitPageLayout.Content"] {
     flex: 4 1 505px;
 
-    > [data-width="large"] { max-width: none; }
+    > [data-width="large"] {
+      max-width: none;
+    }
   }
 
   > [data-position="end"]:has(> #pr-conversation-sidebar) {
     flex: 2 1 var(--pane-width-large, 320px);
     min-width: 0;
 
-    > #pr-conversation-sidebar { width: 100%; }
+    > #pr-conversation-sidebar {
+      width: 100%;
+    }
   }
 
   > .hermes-pr-review-column {

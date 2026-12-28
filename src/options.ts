@@ -1,20 +1,27 @@
-import { defaultReviewPrompt, efforts, permissionsFor, settings, type SavedSettings } from './review.ts'
+import { defaultReviewPrompt, efforts, permissionsFor, type SavedSettings, settings } from './review.ts'
 
-const form = document.querySelector('form')!
-const save = document.querySelector('button')!
-const status = document.getElementById('status')!
-const api = document.querySelector<HTMLInputElement>('#api')!
-const web = document.querySelector<HTMLInputElement>('#web')!
-const key = document.querySelector<HTMLInputElement>('#key')!
-const model = document.querySelector<HTMLInputElement>('#model')!
-const effort = document.querySelector<HTMLSelectElement>('#effort')!
-const speed = document.querySelector<HTMLSelectElement>('#speed')!
-const prompt = document.querySelector<HTMLTextAreaElement>('#prompt')!
+function required<K extends keyof HTMLElementTagNameMap>(tag: K, id?: string) {
+  const selector = id ? `${tag}#${id}` : tag
+  const element = document.querySelector<HTMLElementTagNameMap[K]>(selector)
+  if (!element) throw new Error(`Missing settings element: ${selector}`)
+  return element
+}
+
+const form = required('form')
+const save = required('button')
+const status = required('span', 'status')
+const api = required('input', 'api')
+const web = required('input', 'web')
+const key = required('input', 'key')
+const model = required('input', 'model')
+const effort = required('select', 'effort')
+const speed = required('select', 'speed')
+const prompt = required('textarea', 'prompt')
 let previous: SavedSettings | undefined
 
 for (const id of efforts) effort.add(new Option(id || 'Hermes default', id))
 prompt.value = defaultReviewPrompt
-document.getElementById('origin')!.textContent = `chrome-extension://${chrome.runtime.id}`
+required('code', 'origin').textContent = `chrome-extension://${chrome.runtime.id}`
 
 function showError(error: unknown) {
   status.className = 'error'
@@ -34,25 +41,35 @@ async function load() {
   save.disabled = false
 }
 
-form.addEventListener('input', () => { status.textContent = '' })
+form.addEventListener('input', () => {
+  status.textContent = ''
+})
 api.addEventListener('input', () => {
   if (previous && api.value !== previous.api && key.value === previous.key) key.value = ''
 })
 
-form.addEventListener('submit', async event => {
+form.addEventListener('submit', async (event) => {
   event.preventDefault()
   if (save.disabled) return
   save.disabled = true
   try {
-    const next = settings({ api: api.value, web: web.value, model: model.value, effort: effort.value, speed: speed.value, key: key.value, prompt: prompt.value })
+    const next = settings({
+      api: api.value,
+      web: web.value,
+      model: model.value,
+      effort: effort.value,
+      speed: speed.value,
+      key: key.value,
+      prompt: prompt.value,
+    })
     const origins = permissionsFor(next)
     // Chrome requires the permission request to originate in the submit gesture.
-    if (!await chrome.permissions.request({ origins })) {
+    if (!(await chrome.permissions.request({ origins }))) {
       throw new Error('Chrome needs access to the selected Hermes addresses. Settings did not change.')
     }
-    const stale = previous ? permissionsFor(previous).filter(old => !origins.includes(old)) : []
-    const sameServer = previous && previous.api === next.api && previous.key === next.key
-    const scope = sameServer ? previous!.scope : crypto.randomUUID()
+    const stale = previous ? permissionsFor(previous).filter((old) => !origins.includes(old)) : []
+    const scope =
+      previous && previous.api === next.api && previous.key === next.key ? previous.scope : crypto.randomUUID()
     const config = { ...next, scope }
     await chrome.storage.local.set({ config })
     populate(config)
@@ -63,8 +80,11 @@ form.addEventListener('submit', async event => {
         status.textContent = 'Saved. Remove the old host permission in Chrome.'
       })
     }
-  } catch (error) { showError(error) }
-  finally { save.disabled = false }
+  } catch (error) {
+    showError(error)
+  } finally {
+    save.disabled = false
+  }
 })
 
 void load().catch(showError)

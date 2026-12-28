@@ -8,7 +8,10 @@
   },
   "scripts": {
     "dev": "vite",
-    "check": "tsc --noEmit",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "fix": "biome check --write .",
+    "check": "biome check --error-on-warnings . && tsc --noEmit",
     "test": "node --test tests/*.test.mjs",
     "build": "npm run check && vite build"
   },
@@ -17,6 +20,7 @@
     "marked": "18.4.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.12",
     "@crxjs/vite-plugin": "3.0.0",
     "@types/chrome": "0.3.10",
     "@types/node": "22.20.7",

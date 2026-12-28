@@ -55,6 +55,8 @@ Return to the same PR in the same Chrome profile. The saved review, timestamp, a
 
 ## Build from source
 
-Use Node.js 24.14+ and npm. Install the locked dependencies with `npm ci --ignore-scripts`. Run `npm test` and `npm run build`. The build runs strict TypeScript checks and writes the unpacked extension to `dist/`. Load `dist/`, not the source folder. `npm run dev` starts Vite for local development.
+Use Node.js 24.14+ and npm. Install the locked dependencies with `npm ci --ignore-scripts`. Run `npm test` and `npm run build`. The build runs `npm run check` (Biome and strict TypeScript checks) and writes the unpacked extension to `dist/`. Load `dist/`, not the source folder. `npm run dev` starts Vite for local development.
+
+Run `npm run lint` to check for lint issues or `npm run format` to format files. Run `npm run fix` to format files, organize imports, and apply safe lint fixes. Use `npm run check` to verify the result without changing files.
 
 The tests use Node's test runner, jsdom and local HTTP fixtures. They require no accounts or provider keys. To check in Chrome, close a PR tab while a review runs. After the background check, restart Chrome. Reopen the PR on another tab and verify the saved result and original conversation in Split View.

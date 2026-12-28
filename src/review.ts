@@ -36,10 +36,12 @@ export function reviewRequest(pr: string, { model, effort, speed, prompt }: Revi
   return {
     input: `${prompt?.trim() ? prompt : defaultReviewPrompt}\n\n${pr}`,
     ...(model && { model }),
-    ...((effort || speed) && { model_options: {
-      ...(effort && { reasoning: { effort } }),
-      ...(speed && { service_tier: speed === 'normal' ? null : speed }),
-    } }),
+    ...((effort || speed) && {
+      model_options: {
+        ...(effort && { reasoning: { effort } }),
+        ...(speed && { service_tier: speed === 'normal' ? null : speed }),
+      },
+    }),
   }
 }
 
@@ -71,7 +73,15 @@ export function settings(fields: Settings): Settings {
   const speed = fields.speed || ''
   if (!['', 'normal', 'priority', 'ultrafast'].includes(speed)) throw new Error('Select a supported model speed.')
   const prompt = fields.prompt?.trim() ? fields.prompt : ''
-  return { api, web, key, model: fields.model.trim(), effort: fields.effort, ...(speed && { speed }), ...(prompt && { prompt }) }
+  return {
+    api,
+    web,
+    key,
+    model: fields.model.trim(),
+    effort: fields.effort,
+    ...(speed && { speed }),
+    ...(prompt && { prompt }),
+  }
 }
 
 export function hostPattern(api: string): string {
@@ -92,7 +102,10 @@ export function splitOptions(tab: SourceTab, web: string, session: string) {
   if ((tab.splitViewId ?? -1) !== -1) throw new Error('Separate the current split before opening this session.')
   return {
     url: `${web}/#/${encodeURIComponent(session)}`,
-    splitWithTabId: tab.id, windowId: tab.windowId, pinned: tab.pinned, active: true,
+    splitWithTabId: tab.id,
+    windowId: tab.windowId,
+    pinned: tab.pinned,
+    active: true,
   }
 }
 

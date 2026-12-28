@@ -7,8 +7,11 @@ export type Progress =
   | { phase: 'failed'; message: string }
 
 async function request(config: Settings, path: string, init: RequestInit) {
-  const res = await fetch(config.api + '/v1/runs' + path, {
-    ...init, credentials: 'omit', cache: 'no-store', redirect: 'error',
+  const res = await fetch(`${config.api}/v1/runs${path}`, {
+    ...init,
+    credentials: 'omit',
+    cache: 'no-store',
+    redirect: 'error',
     headers: { Authorization: `Bearer ${config.key}`, ...init.headers },
     signal: AbortSignal.timeout(15_000),
   }).catch(() => {
@@ -27,7 +30,8 @@ async function request(config: Settings, path: string, init: RequestInit) {
 /** A retry after a lost response must use the same admission key. */
 export async function startRun(config: Settings, pr: string, key: string): Promise<string> {
   const result = await request(config, '', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
     body: JSON.stringify(reviewRequest(pr, config)),
   })
   if (typeof result.run_id !== 'string' || !result.run_id) throw new Error('Missing Hermes run ID.')
@@ -35,11 +39,16 @@ export async function startRun(config: Settings, pr: string, key: string): Promi
 }
 
 export async function readRun(config: Settings, id: string): Promise<Progress> {
-  const run = await request(config, '/' + encodeURIComponent(id), { method: 'GET' })
+  const run = await request(config, `/${encodeURIComponent(id)}`, { method: 'GET' })
   if (run.run_id && run.run_id !== id) throw new Error('Hermes returned a different run ID.')
   switch (run.status) {
     case 'completed':
-      if (typeof run.session_id !== 'string' || !run.session_id || typeof run.output !== 'string' || !run.output.trim()) {
+      if (
+        typeof run.session_id !== 'string' ||
+        !run.session_id ||
+        typeof run.output !== 'string' ||
+        !run.output.trim()
+      ) {
         return { phase: 'failed', message: 'Hermes returned no review or session ID. Check the server version.' }
       }
       return { phase: 'complete', session: run.session_id, text: run.output }
@@ -47,9 +56,14 @@ export async function readRun(config: Settings, id: string): Promise<Progress> {
       return { phase: 'running', message: 'Check this run in Hermes. Its status is uncertain.' }
     case 'waiting_for_approval':
       return { phase: 'running', message: 'Waiting for approval in Hermes.' }
-    case 'queued': case 'started': case 'running': case 'stopping':
+    case 'queued':
+    case 'started':
+    case 'running':
+    case 'stopping':
       return { phase: 'running', message: run.status === 'queued' ? 'Queued…' : 'Reviewing…' }
-    case 'expired': case 'cancelled': case 'failed':
+    case 'expired':
+    case 'cancelled':
+    case 'failed':
       return { phase: 'failed', message: `Review ${run.status}. Check Hermes or try again.` }
     default:
       return { phase: 'failed', message: 'Unknown review status. Check Hermes before retrying.' }
