@@ -1,0 +1,36 @@
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f6f8fa, #0d1117); --card: light-dark(#fff, #151b23);
+  --fg: light-dark(#1f2328, #f0f6fc); --muted: light-dark(#59636e, #a9b4c1);
+  --line: light-dark(#d1d9e0, #3d444d); --green: light-dark(#11633e, #63d99c);
+  --danger: light-dark(#b42324, #ff9592);
+  color: var(--fg); background: var(--bg);
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.5 system-ui, sans-serif; }
+main { max-width: 650px; padding: clamp(24px, 6vh, 70px) 18px; margin: auto; }
+header, footer { display: flex; align-items: center; gap: 16px; }
+header { margin: 0 0 25px; }
+svg, button { flex-shrink: 0; }
+h1, h2 { margin: 0; font-weight: 640; letter-spacing: -.03em; }
+h1 { font-size: 23px; line-height: 1.25; } h2 { font-size: 17px; }
+p { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+header p { margin: 3px 0 0; }
+section { border: 1px solid var(--line); background: var(--card); padding: 20px 24px 22px; border-radius: 12px; margin: 12px 0; }
+label { display: block; font-weight: 580; margin: 16px 0 6px; }
+input, select, textarea, button { font: inherit; padding: 8px 12px; border: 1px solid var(--line); border-radius: 7px; }
+input, select, textarea { width: 100%; background-color: var(--bg); color: inherit; }
+input, select { height: 39px; }
+textarea { display: block; resize: vertical; }
+input::placeholder { color: var(--muted); }
+.grid { display: grid; grid-template-columns: 3fr 2fr; gap: 16px; }
+:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+details { border-top: 1px solid var(--line); padding-top: 16px; margin-top: 18px; font-size: 13px; }
+summary { color: var(--green); font-weight: 550; cursor: pointer; }
+code { overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, monospace; }
+#origin { display: block; background: var(--bg); border-radius: 6px; margin-top: 10px; padding: 9px; user-select: all; }
+footer { justify-content: space-between; margin: 18px 0 0; }
+button { background: #187642; color: white; font-weight: 600; padding: 8px 20px; border-color: #12502a; cursor: pointer; }
+button:hover { background: #116238; } button:disabled { cursor: wait; opacity: .65; }
+#status { color: var(--green); font-size: 13px; } #status.error { color: var(--danger); }
+@media (max-width: 520px) { section { padding: 16px; } .grid { display: block; } footer { flex-wrap: wrap; } }

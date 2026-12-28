@@ -1,0 +1,106 @@
+/** A stable PR identity across GitHub tabs, including Files and Checks. */
+export function prUrl(url: string): string | null {
+  if (!URL.canParse(url)) return null
+  const { origin, pathname } = new URL(url)
+  const match = /^\/[\w-]+\/[\w.-]+\/pull\/[1-9]\d*(?=\/|$)/.exec(pathname)
+  return origin === 'https://github.com' && match ? origin + match[0] : null
+}
+
+export const batchLimit = 25
+
+export function prListRepo(url: string): string | null {
+  if (!URL.canParse(url)) return null
+  const { origin, pathname } = new URL(url)
+  const match = /^(\/[\w-]+\/[\w.-]+)\/pulls\/?$/.exec(pathname)
+  return origin === 'https://github.com' && match ? (origin + match[1]).toLowerCase() : null
+}
+
+export type ListState = 'idle' | 'queued' | 'submitting' | 'running' | 'complete' | 'failed'
+export type BatchReply = { states: Record<string, ListState>; queued?: number; message?: string }
+
+/** Local settings. The worker never passes this object to a GitHub page. */
+export interface Settings {
+  api: string
+  web: string
+  key: string
+  model: string
+  effort: string
+  speed?: string
+  prompt?: string
+}
+
+export const defaultReviewPrompt = 'Review this PR for simplicity and verifiablity.'
+export type ReviewOptions = Pick<Settings, 'model' | 'effort' | 'speed' | 'prompt'>
+
+export function reviewRequest(pr: string, { model, effort, speed, prompt }: ReviewOptions) {
+  return {
+    input: `${prompt?.trim() ? prompt : defaultReviewPrompt}\n\n${pr}`,
+    ...(model && { model }),
+    ...((effort || speed) && { model_options: {
+      ...(effort && { reasoning: { effort } }),
+      ...(speed && { service_tier: speed === 'normal' ? null : speed }),
+    } }),
+  }
+}
+
+export const efforts = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
+
+export function isLocal(address: string): boolean {
+  return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(address).hostname)
+}
+
+function serverBase(value: string, label: string): string {
+  const address = value.trim()
+  if (!URL.canParse(address)) throw new Error(`Enter a complete ${label} URL.`)
+  const url = new URL(address)
+  if (url.protocol !== 'https:' && !(isLocal(address) && url.protocol === 'http:')) {
+    throw new Error(`Use HTTPS for the ${label} or HTTP on localhost.`)
+  }
+  if (url.username || url.password || /[?#]/.test(address)) {
+    throw new Error(`Remove credentials, queries and fragments from the ${label} URL.`)
+  }
+  return url.href.replace(/\/+$/, '')
+}
+
+export function settings(fields: Settings): Settings {
+  const api = serverBase(fields.api, 'API').replace(/\/v1$/, '')
+  const web = serverBase(fields.web, 'Web UI')
+  const key = fields.key.trim()
+  if (!/^[!-~]+$/.test(key)) throw new Error('Enter a valid Hermes API key.')
+  if (!efforts.includes(fields.effort)) throw new Error('Select a supported thinking effort.')
+  const speed = fields.speed || ''
+  if (!['', 'normal', 'priority', 'ultrafast'].includes(speed)) throw new Error('Select a supported model speed.')
+  const prompt = fields.prompt?.trim() ? fields.prompt : ''
+  return { api, web, key, model: fields.model.trim(), effort: fields.effort, ...(speed && { speed }), ...(prompt && { prompt }) }
+}
+
+export function hostPattern(api: string): string {
+  const { protocol, hostname, port } = new URL(api)
+  return `${protocol}//${hostname}:${port || (protocol === 'https:' ? '443' : '80')}/*`
+}
+
+export function permissionsFor({ api, web }: Pick<Settings, 'api' | 'web'>): string[] {
+  const origins = new Set([hostPattern(api)])
+  if (isLocal(web)) origins.add(hostPattern(web))
+  return [...origins]
+}
+
+export type SourceTab = { id: number; windowId: number; pinned: boolean; splitViewId?: number }
+
+/** Chrome places the new tab on the right. Hermes routes saved chats by their session ID. */
+export function splitOptions(tab: SourceTab, web: string, session: string) {
+  if ((tab.splitViewId ?? -1) !== -1) throw new Error('Separate the current split before opening this session.')
+  return {
+    url: `${web}/#/${encodeURIComponent(session)}`,
+    splitWithTabId: tab.id, windowId: tab.windowId, pinned: tab.pinned, active: true,
+  }
+}
+
+export type SavedSettings = Settings & { scope: string }
+export type Action = 'review' | 'again' | 'status' | 'open' | 'settings'
+
+/** Public view only. Never include the API key, server response metadata or tool calls. */
+export type View =
+  | { phase: 'idle' }
+  | { phase: 'running' | 'failed' | 'retry'; message: string }
+  | { phase: 'complete'; text: string; savedAt: number }

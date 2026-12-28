@@ -1,0 +1,234 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+
+const pr = 'https://github.com/Automattic/harper/pull/5331'
+const sender = { id: 'extension', frameId: 0, url: pr + '/files', tab: { id: 9, pinned: false, windowId: 5 } }
+const store = {}
+const memory = {}
+const opened = []
+let handler
+let onAlarm
+const alarms = new Map()
+let config
+function area(data) {
+  return {
+    get: async key => structuredClone(key == null ? data : { [key]: data[key] }),
+    set: async obj => { Object.assign(data, structuredClone(obj)) },
+    clear: async () => { for (const key of Object.keys(data)) delete data[key] },
+  }
+}
+const local = area(store)
+globalThis.chrome = {
+  runtime: { id: 'extension', onMessage: { addListener: fn => { handler = fn } }, openOptionsPage: async () => {} },
+  action: { onClicked: { addListener() {} } },
+  alarms: {
+    onAlarm: { addListener: fn => { onAlarm = fn } },
+    create: async (name, opts) => { alarms.set(name, { name, ...opts }) },
+    clear: async name => alarms.delete(name),
+  },
+  storage: {
+    local: { ...local, get: key => key === 'config' ? { config: structuredClone(config) } : local.get(key),
+      setAccessLevel: async ({accessLevel}) => assert.equal(accessLevel, 'TRUSTED_CONTEXTS') },
+    session: area(memory),
+  },
+  permissions: { contains: async () => true },
+  tabs: { create: async opts => { opened.push(opts); return { id: 80, splitViewId: 2 } }, get: async () => sender.tab },
+}
+test.beforeEach(async () => {
+  await local.clear()
+  await chrome.storage.session.clear()
+  opened.length = 0
+  alarms.clear()
+  onAlarm = undefined
+})
+
+function send(action, override = {}, url = pr) {
+  return new Promise(resolve => {
+    const keep = handler({ action, pr: url }, { ...sender, ...override }, resolve)
+    if (!keep) resolve(null)
+  })
+}
+
+test('A worker restart resumes the same review, isolates other PRs and opens the stored session', async t => {
+  const posts = []
+  let polls = 0
+  const server = createServer((req, res) => {
+    if (req.method === 'POST') {
+      posts.push(req.headers['idempotency-key'])
+      res.end(JSON.stringify({ run_id: 'run-a', status: 'queued' }))
+    } else {
+      polls++
+      res.end(JSON.stringify({ run_id: 'run-a', session_id: 'sid-b', status: 'completed', output: 'fixture' }))
+    }
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  config = { api: `http://127.0.0.1:${server.address().port}`, web: 'https://chat.example', key: 'test-only', model: '', effort: '', scope: 'A' }
+  await import('../src/background.ts?first')
+  assert.equal(typeof handler, 'function')
+  assert.equal((await send('status')).phase, 'idle')
+  assert.equal(await send('review', { url: pr + '7' }), null)
+  assert.equal(await send('review', { frameId: 2 }), null)
+  assert.equal(await send('review', { id: 'untrusted' }), null)
+  assert.equal(posts.length, 0)
+  const first = await Promise.all([send('review'), send('review')])
+  assert.equal(posts.length, 1)
+  assert.equal(first[0].phase, 'running')
+  await import('../src/background.ts?reloaded')
+  const complete = await send('status')
+  assert.equal(complete.phase, 'complete')
+  assert.equal(complete.text, 'fixture')
+  assert.ok(Number.isFinite(complete.savedAt))
+  assert.ok(!('session' in complete))
+  assert.deepEqual(await send('status'), complete)
+  assert.equal(polls, 1)
+  assert.equal(posts.length, 1)
+  await send('open')
+  assert.equal(opened.length, 1)
+  assert.equal(opened[0].url, 'https://chat.example/#/sid-b')
+  assert.equal(opened[0].splitWithTabId, 9)
+  assert.ok(!JSON.stringify(store).includes(config.key))
+  config.scope = 'B'
+  assert.equal((await send('status')).phase, 'idle')
+  config.scope = 'A'
+  assert.equal((await send('again')).phase, 'running')
+  assert.equal(posts.length, 2)
+  assert.notEqual(posts[0], posts[1])
+})
+
+test('A browser restart restores a completed review and the original session without contacting Hermes', async t => {
+  const requests = []
+  const server = createServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`)
+    res.end(JSON.stringify(req.method === 'POST' ? { run_id: 'job' } :
+      { status: 'completed', run_id: 'job', session_id: 'chat-id', output: 'Saved result' }))
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  config = { scope: 'saved', api: `http://127.0.0.1:${server.address().port}`, web: 'https://chat.example', key: 'test-only', model: '', effort: '' }
+  await import('../src/background.ts?save')
+  assert.equal((await send('review')).phase, 'running')
+  const review = await send('status')
+  assert.equal(review.text, 'Saved result')
+  await chrome.storage.session.clear()
+  await import('../src/background.ts?restore')
+  assert.deepEqual(await send('status', { url: pr + '/checks?job=123' }), review)
+  assert.deepEqual(await send('status', { url: pr.toLowerCase() + '/commits' }, pr.toLowerCase()), review)
+  assert.equal((await send('status', { url: pr + '7' }, pr + '7')).phase, 'idle')
+  assert.equal((await send('open')).phase, 'complete')
+  assert.equal(opened[0].url, 'https://chat.example/#/chat-id')
+  assert.deepEqual(requests, ['POST /v1/runs', 'GET /v1/runs/job'])
+})
+
+test('A closed PR finishes in the background and keeps its response across browser restarts', async t => {
+  const requests = []
+  const server = createServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`)
+    res.end(JSON.stringify(req.method === 'POST' ? {run_id: 'pending'} :
+      {status: 'completed', run_id: 'pending', output: 'Finished while away', session_id: 'same-chat'}))
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  config = { scope: 'pending', api: `http://127.0.0.1:${server.address().port}`, web: 'https://chat.example', key: 'test-only', model: '', effort: '' }
+  await import('../src/background.ts?starting')
+  assert.equal((await send('review')).phase, 'running')
+  const [alarm] = alarms.values()
+  assert.ok(alarm?.persistAcrossSessions)
+  await chrome.storage.session.clear()
+  await import('../src/background.ts?no-tabs')
+  await onAlarm(alarm)
+  assert.deepEqual(requests, ['POST /v1/runs', 'GET /v1/runs/pending'])
+  assert.equal(alarms.size, 0)
+  await chrome.storage.session.clear()
+  await import('../src/background.ts?revisit')
+  await onAlarm(alarm) // A queued tick cannot run another request.
+  const restored = await send('status')
+  assert.equal(restored.text, 'Finished while away')
+  await send('open')
+  assert.equal(opened[0].url, 'https://chat.example/#/same-chat')
+  assert.equal(requests.length, 2)
+})
+
+test('A stale button in a second tab returns the saved review unless Review again was selected', async t => {
+  let starts = 0
+  const server = createServer((req, res) => {
+    starts++
+    res.end(JSON.stringify({ run_id: 'new-run' }))
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  config = { scope: 'stale', api: `http://127.0.0.1:${server.address().port}`, web: 'https://chat.example', key: 'test-only', model: '', effort: '' }
+  await import('../src/background.ts?stale')
+  assert.equal((await send('status')).phase, 'idle')
+  store[`stale:${pr.toLowerCase()}`] = {phase: 'complete', text: 'From another tab', session: 'keep'}
+  assert.equal((await send('review')).text, 'From another tab')
+  assert.equal(starts, 0)
+  assert.equal((await send('again')).phase, 'running')
+  assert.equal(starts, 1)
+})
+
+test('An interrupted cleanup cannot leave a timer polling an already saved review', async () => {
+  config = { scope: 'old', api: 'https://api.example', web: 'https://chat.example', key: 'test-only', model: '', effort: '' }
+  await import('../src/background.ts?obsolete')
+  const name = pr.toLowerCase()
+  const stored = { phase: 'complete', session: 'existing', text: 'done', savedAt: Date.now() }
+  store[`old:${name}`] = stored
+  alarms.set(name, { name })
+  await onAlarm({ name })
+  assert.equal(alarms.size, 0)
+  assert.equal((await send('status')).text, 'done')
+})
+
+test('A lost admission reuses its key, and a lost poll never resubmits the review', async t => {
+  const keys = []
+  let polls = 0
+  const server = createServer((req, res) => {
+    if (req.method === 'POST') {
+      keys.push(req.headers['idempotency-key'])
+      if (keys.length === 1) return res.destroy()
+      res.end(JSON.stringify({ run_id: 'recovered', status: 'queued', replayed: true }))
+    } else {
+      polls++
+      if (polls === 1) return res.destroy()
+      res.end(JSON.stringify({ run_id: 'recovered', session_id: 'chat', status: 'completed', output: 'ok' }))
+    }
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  config = { api: `http://127.0.0.1:${server.address().port}`, web: 'https://web.example', key: 'test-only', model: '', effort: '', scope: 'interrupted' }
+  await import('../src/background.ts?lost')
+  assert.equal((await send('review')).phase, 'retry')
+  assert.equal((await send('status')).phase, 'retry')
+  assert.equal(keys.length, 1)
+  assert.equal((await send('review')).phase, 'running')
+  assert.equal(keys[0], keys[1])
+  assert.equal((await send('status')).phase, 'retry')
+  assert.equal((await send('review')).phase, 'running')
+  assert.equal((await send('status')).phase, 'complete')
+  assert.equal(keys.length, 2)
+  assert.equal(polls, 2)
+})
+
+test('Local Hermes reuses a signed-in Webapp tab without changing it or accessing its credentials', async () => {
+  await import('../src/background.ts?local')
+  config = { scope: 'local', web: 'http://127.0.0.1:9120', api: 'http://127.0.0.1:8642', model: '', effort: '', key: 'test-only' }
+  store[`local:${pr.toLowerCase()}`] = {phase: 'complete', session: 'stored-review', text: 'ok'}
+  const calls = []
+  const source = { id: 18, index: 0, windowId: 5, groupId: -1, pinned: false, url: config.web + '/#/existing' }
+  const github = { ...sender.tab, index: 4, groupId: -1 }
+  chrome.tabs.query = async ({windowId, url}) => {
+    assert.equal(windowId, 5)
+    assert.equal(url, 'http://127.0.0.1:9120/*')
+    return [{ ...source, id: 8, url: config.web + '/other/' }, source]
+  }
+  chrome.tabs.duplicate = async id => { calls.push(['duplicate', id]); return {...source, id:21, index:1} }
+  chrome.tabs.get = async id => id === 9 ? { ...github, index: 5 } : { ...source, id, index: 1 }
+  chrome.tabs.update = async (id, opts) => { calls.push(['update', id, opts]); return {} }
+  chrome.tabs.move = async (id, opts) => calls.push(['move', id, opts.index])
+  chrome.tabs.createSplit = async ids => calls.push(['split', ...ids])
+  assert.equal((await send('open', { tab: github })).phase, 'complete')
+  assert.deepEqual(calls, [ ['duplicate', 18], ['move', 21, 5], ['split', 9, 21],
+    ['update', 21, { active:true, url: config.web + '/#/stored-review' }] ])
+})
