@@ -1,23 +1,11 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { JSDOM } from 'jsdom'
+import { bundle } from '../vite.config.ts'
 
-const require = createRequire(import.meta.url)
-const { JSDOM } = require('jsdom')
-const { build } = require('vite')
 const pr = 'https://github.com/Automattic/harper/pull/5331'
-
-async function bundle(entry) {
-  const [out] = await build({
-    configFile: false,
-    logLevel: 'error',
-    resolve: { alias: { marked: require.resolve('marked'), dompurify: require.resolve('dompurify') } },
-    build: { write: false, lib: { entry, formats: ['iife'], name: 'test' } },
-  })
-  return out.output.find((file) => file.type === 'chunk').code
-}
 
 // jsdom uses no live accounts and does not execute any page scripts.
 async function page(t, html, url) {
@@ -42,14 +30,17 @@ function capturePanels(win) {
   return roots
 }
 
-function captureButtons(win) {
-  const clickHandlers = new Map()
-  const on = win.HTMLButtonElement.prototype.addEventListener
-  win.HTMLButtonElement.prototype.addEventListener = function (name, listener, opts) {
-    if (name === 'click') clickHandlers.set(this.className || this.textContent, { element: this, listener })
+function captureTrustedClick(win) {
+  const handlers = new Map()
+  const on = win.ShadowRoot.prototype.addEventListener
+  win.ShadowRoot.prototype.addEventListener = function (name, listener, opts) {
+    if (name === 'click') handlers.set(this, listener)
     return on.call(this, name, listener, opts)
   }
-  return clickHandlers
+  return (target) => {
+    const root = target.getRootNode()
+    handlers.get(root).call(root, { type: 'click', target, isTrusted: true })
+  }
 }
 
 test('GitHub navigation mounts one control and drops a late result for a different PR', async (t) => {
@@ -189,18 +180,23 @@ test('Remote options request only the API host, restrict storage, and never copy
   win.eval(await bundle('src/options.ts'))
   await delay(10)
   const field = (id) => win.document.getElementById(id)
+  const set = (id, value) => {
+    const el = field(id)
+    el.value = value
+    el.dispatchEvent(new win.Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+  }
   assert.ok(field('api'))
   assert.equal(field('key').type, 'password')
   assert.ok(field('origin').textContent.includes('chrome-extension://unit-extension'))
-  field('api').value = 'https://server.example:9111/p/work'
-  field('web').value = 'https://web.example'
-  field('key').value = 'fixture-only'
-  field('effort').value = 'high'
-  field('speed').value = 'priority'
-  field('prompt').value = 'Check tests.'
+  set('api', 'https://server.example:9111/p/work')
+  set('web', 'https://web.example')
+  set('key', 'fixture-only')
+  set('effort', 'high')
+  set('speed', 'priority')
+  set('prompt', 'Check tests.')
   assert.equal(field('triagePrompt').value, 'Triage all open PRs in the repository linked below.')
-  field('triagePrompt').value = 'Sort by urgency.'
-  field('model').value = 'model-a'
+  set('triagePrompt', 'Sort by urgency.')
+  set('model', 'model-a')
   const save = async () => {
     win.document.querySelector('form').requestSubmit()
     await delay(15)
@@ -219,21 +215,21 @@ test('Remote options request only the API host, restrict storage, and never copy
   assert.equal(saved.key, 'fixture-only')
   const scope = saved.scope
   assert.ok(scope)
-  field('speed').value = ''
-  field('prompt').value = ''
+  set('speed', '')
+  set('prompt', '')
   await save()
   assert.equal(saved.scope, scope)
   assert.equal(saved.prompt, undefined)
   assert.match(field('prompt').value, /simplicity and verifiability/)
   assert.equal(saved.triagePrompt, 'Sort by urgency.')
-  field('prompt').value = 'Check tests.'
-  field('triagePrompt').value = '  '
+  set('prompt', 'Check tests.')
+  set('triagePrompt', '  ')
   await save()
   assert.equal(saved.prompt, 'Check tests.')
   assert.equal(saved.triagePrompt, undefined)
   assert.equal(field('triagePrompt').value, 'Triage all open PRs in the repository linked below.')
-  field('api').value = 'https://elsewhere.example'
-  field('api').dispatchEvent(new win.Event('input', { bubbles: true }))
+  set('api', 'https://elsewhere.example')
+  await delay(0)
   assert.equal(field('key').value, '')
 })
 
@@ -256,7 +252,7 @@ test('The PR list queues only selected reviews and disables saved and queued row
   )
   const win = await page(t, `<ul role="list">${links.join('')}</ul>`, 'https://github.com/Automattic/harper/pulls')
   const panels = capturePanels(win)
-  const buttons = captureButtons(win)
+  const trustedClick = captureTrustedClick(win)
   const starts = []
   win.chrome = {
     runtime: {
@@ -273,13 +269,15 @@ test('The PR list queues only selected reviews and disables saved and queued row
   win.eval(await bundle('src/content.ts'))
   await delay(5)
   const [controls, first, saved] = panels
-  const { element, listener } = buttons.get('Review selected')
+  const element = controls.querySelector('button')
   assert.ok(element.disabled && saved.querySelector('input').disabled)
   first.querySelector('input').click()
+  await delay(0)
   assert.ok(!element.disabled)
   element.click()
   assert.deepEqual(starts, [])
-  await listener({ isTrusted: true })
+  trustedClick(element)
+  await delay(0)
   assert.deepEqual(starts, [[pr]])
   assert.ok(element.disabled && first.querySelector('input').disabled)
   assert.match(controls.querySelector('[role=status]').textContent, /1 queued/)
@@ -293,7 +291,7 @@ test('Triage starts once from an empty filtered PR list and restores its result 
     url,
   )
   const panels = capturePanels(win)
-  const buttons = captureButtons(win)
+  const trustedClick = captureTrustedClick(win)
   const calls = []
   const triage = 'https://github.com/automattic/harper/pulls'
   let view = { phase: 'idle' }
@@ -307,13 +305,13 @@ test('Triage starts once from an empty filtered PR list and restores its result 
     },
   }
   win.eval(await bundle('src/content.ts'))
-  const { element, listener } = buttons.get('Triage all')
-  assert.ok(buttons.get('Review selected').element.disabled)
+  const [review, element] = panels[0].querySelectorAll('button')
+  assert.ok(review.disabled)
   element.click()
   assert.deepEqual(calls, [{ action: 'status', triage }])
   assert.equal(win.document.querySelector('.hermes-pr-triage'), null)
-  listener({ isTrusted: true })
-  listener({ isTrusted: true })
+  trustedClick(element)
+  trustedClick(element)
   await delay(5)
   const host = win.document.querySelector('.hermes-pr-triage')
   assert.equal(host.nextElementSibling.firstElementChild.id, 'pr-list-view-container')
@@ -336,7 +334,8 @@ test('Triage starts once from an empty filtered PR list and restores its result 
 
 test('Retry reconnects an interrupted request but a terminal failure offers a new review', async (t) => {
   const win = await page(t, '<main><h1>Title</h1></main>', pr)
-  const buttons = captureButtons(win)
+  const panels = capturePanels(win)
+  const trustedClick = captureTrustedClick(win)
   const views = [
     { phase: 'retry', message: 'Interrupted' },
     { phase: 'failed', message: 'Expired' },
@@ -344,9 +343,9 @@ test('Retry reconnects an interrupted request but a terminal failure offers a ne
   win.chrome = { runtime: { sendMessage: async () => views.shift() } }
   win.eval(await bundle('src/content.ts'))
   await delay(5)
-  const { element, listener } = buttons.get('review')
+  const element = panels[0].querySelector('.review')
   assert.equal(element.textContent, 'Retry')
-  listener({ isTrusted: true })
+  trustedClick(element)
   await delay(5)
   assert.equal(element.textContent, 'Start new review')
 })
@@ -354,7 +353,8 @@ test('Retry reconnects an interrupted request but a terminal failure offers a ne
 test('The controls require deliberate clicks, poll to completion, and open without another review', async (t) => {
   const win = await page(t, '<main><h1>Title</h1></main>', pr)
   const requests = []
-  const clickHandlers = captureButtons(win)
+  const panels = capturePanels(win)
+  const trustedClick = captureTrustedClick(win)
   let poll
   const realTimeout = win.setTimeout.bind(win)
   win.setTimeout = (fn, delay) => {
@@ -374,23 +374,22 @@ test('The controls require deliberate clicks, poll to completion, and open witho
   }
   win.eval(await bundle('src/content.ts'))
   await delay(5)
-  const submit = clickHandlers.get('review')
-  const open = clickHandlers.get('open')
-  assert.ok(open.element.hidden)
-  submit.element.click() // Synthetic page events must not spend a model call.
+  const submit = panels[0].querySelector('.review')
+  const open = panels[0].querySelector('.open')
+  assert.ok(open.hidden)
+  submit.click()
   assert.deepEqual(requests, ['status'])
-  // Unit invocation of the listener, not a real Chrome click.
-  submit.listener({ isTrusted: true })
-  submit.listener({ isTrusted: true })
+  trustedClick(submit)
+  trustedClick(submit)
   await delay(5)
-  assert.ok(submit.element.disabled && open.element.hidden)
+  assert.ok(submit.disabled && open.hidden)
   poll()
   await delay(5)
-  assert.ok(!submit.element.disabled && !open.element.hidden)
-  open.listener({ isTrusted: true })
+  assert.ok(!submit.disabled && !open.hidden)
+  trustedClick(open)
   assert.deepEqual(requests, ['status', 'review', 'status', 'open'])
   await delay(5)
-  assert.equal(submit.element.textContent, 'Review again')
-  submit.listener({ isTrusted: true })
+  assert.equal(submit.textContent, 'Review again')
+  trustedClick(submit)
   assert.equal(requests.at(-1), 'again')
 })

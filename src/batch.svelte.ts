@@ -1,113 +1,91 @@
-import { mountPanel } from './panel.ts'
-import styles from './review.css?inline'
+import { mount, unmount } from 'svelte'
+import { SvelteMap } from 'svelte/reactivity'
+import BatchRow from './BatchRow.svelte'
+import BatchToolbar from './BatchToolbar.svelte'
+import { mountPanel, shadow } from './panel.ts'
 import { type BatchReply, batchLimit, canQueue, type ListState, prListRepo, prUrl, type View } from './review.ts'
 
-const labels: Record<ListState, string> = {
-  idle: '',
-  queued: 'Queued',
-  submitting: 'Check status',
-  running: 'Reviewing',
-  complete: 'Review ready',
-  failed: 'Review failed',
-}
 const titleLinks = 'a[data-testid="listitem-title-link"], .js-issue-row a[id$="_link"]'
-
-function shadow(host: HTMLElement, css: string) {
-  const root = host.attachShadow({ mode: 'closed' })
-  const style = document.createElement('style')
-  style.textContent = css
-  root.append(style)
-  return root
-}
 
 function mountList(repo: string, anchor: Element) {
   const host = document.createElement('div')
-  const root = shadow(host, styles)
-  const row = document.createElement('div')
-  const button = document.createElement('button')
-  button.type = 'button'
-  button.textContent = 'Review selected'
-  const triage = document.createElement('button')
-  triage.type = 'button'
-  triage.textContent = 'Triage all'
-  triage.setAttribute('aria-expanded', 'false')
+  const rows = new SvelteMap<string, ReturnType<typeof mountRow>>()
+  const selection = () => [...rows.values()].filter(({ row }) => row.checked)
+  const controls = $state({
+    busy: false,
+    expanded: false,
+    message: '',
+    get count() {
+      return selection().length
+    },
+    get hasRows() {
+      return rows.size > 0
+    },
+  })
+  let reading = false
+  let revision = 0
   const target = `${repo}/pulls`
   const isCurrent = () => host.isConnected && prListRepo(location.href) === repo
   let panel: ReturnType<typeof mountPanel> | undefined
 
-  function showTriage() {
-    const next = mountPanel(target, true)
+  function showTriage(initial?: View) {
+    const next = mountPanel(target, true, initial)
     next.host.classList.add('hermes-pr-triage')
     next.host.tabIndex = -1
     anchor.before(next.host)
-    triage.setAttribute('aria-expanded', 'true')
+    controls.expanded = true
     panel = next
     return next
   }
 
   async function restoreTriage() {
     const view = (await chrome.runtime.sendMessage({ action: 'status', triage: target })) as View | undefined
-    if (isCurrent() && !panel && view?.phase && view.phase !== 'idle') showTriage().display(view)
+    if (isCurrent() && !panel && view?.phase && view.phase !== 'idle') showTriage(view)
   }
 
-  triage.addEventListener('click', (event) => {
-    if (!event.isTrusted || !isCurrent()) return
-    if (!panel) void showTriage().send('review')
-    panel?.host.focus()
-  })
-  const note = document.createElement('span')
-  note.setAttribute('role', 'status')
-  row.append(button, triage, note)
-  root.append(row)
-  anchor.before(host)
-  void restoreTriage().catch(() => undefined)
-  const rows = new Map<string, ReturnType<typeof mountRow>>()
-  let busy = false
-  let reading = false
-  let revision = 0
-
-  function selection() {
-    return [...rows.values()].filter(({ box }) => box.checked && !box.disabled)
-  }
-
-  function updateButtons(message?: string) {
-    const count = selection().length
-    button.disabled = busy || count === 0 || count > batchLimit
-    if (message) note.textContent = message
-    else if (count > batchLimit) note.textContent = `Select up to ${batchLimit} PRs.`
-    else note.textContent = count ? `${count} selected` : rows.size ? 'Select pull requests to review with Hermes.' : ''
+  function focusTriage() {
+    if (isCurrent()) (panel ?? showTriage()).host.focus()
   }
 
   function mountRow(pr: string, link: HTMLAnchorElement) {
     const marker = document.createElement('span')
-    const view = shadow(
+    const root = shadow(
       marker,
       `:host{display:inline-flex;vertical-align:middle;align-items:center} input{margin:0 .45em 0 0;accent-color:var(--fgColor-accent,#0969da)} span{color:var(--fgColor-muted,#59636e);font:500 12px/1.5 system-ui;white-space:nowrap;margin-right:.5em} [hidden]{display:none}`,
     )
-    const box = document.createElement('input')
-    box.type = 'checkbox'
-    box.setAttribute('aria-label', `Review PR #${pr.split('/').at(-1)}`)
-    box.addEventListener('change', () => updateButtons())
-    const badge = document.createElement('span')
-    badge.hidden = true
-    view.append(box, badge)
+    const row = $state({ state: 'idle' as ListState, checked: false })
+    function onselect(checked: boolean) {
+      row.checked = checked && canQueue(row.state)
+      controls.message = ''
+    }
+    const component = mount(BatchRow, { target: root, props: { pr, row, onselect } })
     link.before(marker)
-    return { pr, link, marker, box, badge }
+    return {
+      pr,
+      link,
+      marker,
+      row,
+      remove() {
+        void unmount(component)
+        marker.remove()
+      },
+    }
   }
 
   function apply(reply: BatchReply) {
     for (const [pr, state] of Object.entries(reply.states)) {
-      const entry = rows.get(pr)
-      if (!entry) continue
-      entry.box.disabled = !canQueue(state)
-      if (entry.box.disabled) entry.box.checked = false
-      entry.badge.textContent = labels[state]
-      entry.badge.hidden = !labels[state]
+      const row = rows.get(pr)?.row
+      if (!row) continue
+      row.state = state
+      if (row.checked && !canQueue(state)) {
+        row.checked = false
+        controls.message = ''
+      }
     }
   }
 
   async function refresh() {
-    if (busy || reading || !host.isConnected) return
+    if (controls.busy || reading || !isCurrent()) return
     const started = revision
     reading = true
     try {
@@ -117,43 +95,43 @@ function mountList(repo: string, anchor: Element) {
           action: 'batch-status',
           prs: prs.slice(i, i + batchLimit),
         })) as BatchReply
-        if (!host.isConnected || started !== revision || busy) return
-        const count = selection().length
+        if (!isCurrent() || started !== revision || controls.busy) return
         apply(reply)
-        if (selection().length !== count) updateButtons()
       }
-    } catch {
-      /* A reload reconnects an updated extension. */
     } finally {
       reading = false
     }
   }
 
-  button.addEventListener('click', async (event) => {
-    if (!event.isTrusted || button.disabled || !host.isConnected || prListRepo(location.href) !== repo) return
+  const poll = () => void refresh().catch(() => undefined)
+
+  async function start() {
+    if (controls.busy || !isCurrent()) return
     const prs = selection().map((entry) => entry.pr)
-    busy = true
+    controls.busy = true
     revision++
-    updateButtons('Queueing reviews…')
-    let message: string | undefined
     try {
       const reply = (await chrome.runtime.sendMessage({ action: 'batch-start', prs })) as BatchReply
-      if (!host.isConnected) return
+      if (!isCurrent()) return
       apply(reply)
-      message =
+      controls.message =
         reply.message ??
         (reply.queued ? `${reply.queued} queued. Results appear on each PR.` : 'No new reviews were needed.')
     } catch {
-      message = 'Could not queue reviews. Refresh the page and retry.'
+      controls.message = 'Could not queue reviews. Refresh the page and retry.'
     } finally {
-      busy = false
-      updateButtons(message)
-      void refresh()
+      controls.busy = false
+      poll()
     }
-  })
+  }
 
-  const timer = window.setInterval(() => void refresh(), 4000)
-  updateButtons()
+  const toolbar = mount(BatchToolbar, {
+    target: shadow(host),
+    props: { controls, onreview: start, ontriage: focusTriage },
+  })
+  anchor.before(host)
+  void restoreTriage().catch(() => undefined)
+  const timer = window.setInterval(poll, 4000)
   return {
     repo,
     anchor,
@@ -162,7 +140,7 @@ function mountList(repo: string, anchor: Element) {
       let changed = false
       for (const [pr, entry] of rows) {
         if (links.get(pr) === entry.link && entry.marker.isConnected) continue
-        entry.marker.remove()
+        entry.remove()
         rows.delete(pr)
         changed = true
       }
@@ -172,14 +150,15 @@ function mountList(repo: string, anchor: Element) {
         changed = true
       }
       if (changed) {
-        updateButtons()
-        void refresh()
+        controls.message = ''
+        poll()
       }
     },
     remove() {
       clearInterval(timer)
       panel?.remove()
-      for (const { marker } of rows.values()) marker.remove()
+      for (const row of rows.values()) row.remove()
+      void unmount(toolbar)
       host.remove()
     },
   }

@@ -1,4 +1,4 @@
-import { clearBatchList, syncBatchList } from './batch.ts'
+import { clearBatchList, syncBatchList } from './batch.svelte.ts'
 import { mountPanel } from './panel.ts'
 import { prUrl } from './review.ts'
 
@@ -37,7 +37,6 @@ function sync() {
   else {
     current = { ...mountPanel(pr), pr }
     place(current.host, anchor, !!pane)
-    void current.send('status')
   }
 }
 

@@ -4,5 +4,5 @@
   "files": { "includes": ["**", "!!public", "!!package-lock.json"] },
   "formatter": { "indentStyle": "space", "lineWidth": 120 },
   "javascript": { "formatter": { "quoteStyle": "single", "semicolons": "asNeeded" } },
-  "html": { "formatter": { "enabled": true } }
+  "html": { "experimentalFullSupportEnabled": true, "formatter": { "enabled": true, "indentScriptAndStyle": true } }
 }
