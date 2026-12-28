@@ -4,7 +4,9 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 
 const pr = 'https://github.com/Automattic/harper/pull/5331'
-const sender = { id: 'extension', frameId: 0, url: pr + '/files', tab: { id: 9, pinned: false, windowId: 5 } }
+const sender = { id: 'extension', frameId: 0, origin: 'https://github.com', documentLifecycle: 'active',
+  url: pr + '/files', tab: { id: 9, pinned: false, windowId: 5 } }
+let currentTab
 const store = {}
 const memory = {}
 const opened = []
@@ -34,7 +36,7 @@ globalThis.chrome = {
     session: area(memory),
   },
   permissions: { contains: async () => true },
-  tabs: { create: async opts => { opened.push(opts); return { id: 80, splitViewId: 2 } }, get: async () => sender.tab },
+  tabs: { create: async opts => { opened.push(opts); return { id: 80, splitViewId: 2 } }, get: async () => currentTab },
 }
 test.beforeEach(async () => {
   await local.clear()
@@ -44,9 +46,10 @@ test.beforeEach(async () => {
   onAlarm = undefined
 })
 
-function send(action, override = {}, url = pr) {
+function send(action, override = {}, url = pr, currentUrl = override.url ?? sender.url) {
+  currentTab = { ...sender.tab, ...override.tab, url: currentUrl }
   return new Promise(resolve => {
-    const keep = handler({ action, pr: url }, { ...sender, ...override }, resolve)
+    const keep = handler({ action, pr: url }, { ...sender, ...override }, reply => resolve(reply ?? null))
     if (!keep) resolve(null)
   })
 }
@@ -69,7 +72,7 @@ test('A worker restart resumes the same review, isolates other PRs and opens the
   await import('../src/background.ts?first')
   assert.equal(typeof handler, 'function')
   assert.equal((await send('status')).phase, 'idle')
-  assert.equal(await send('review', { url: pr + '7' }), null)
+  assert.equal(await send('review', {}, pr, pr + '7'), null)
   assert.equal(await send('review', { frameId: 2 }), null)
   assert.equal(await send('review', { id: 'untrusted' }), null)
   assert.equal(posts.length, 0)
@@ -114,7 +117,7 @@ test('A browser restart restores a completed review and the original session wit
   assert.equal(review.text, 'Saved result')
   await chrome.storage.session.clear()
   await import('../src/background.ts?restore')
-  assert.deepEqual(await send('status', { url: pr + '/checks?job=123' }), review)
+  assert.deepEqual(await send('status', { url: pr + '7' }, pr, pr + '/checks?job=123'), review)
   assert.deepEqual(await send('status', { url: pr.toLowerCase() + '/commits' }, pr.toLowerCase()), review)
   assert.equal((await send('status', { url: pr + '7' }, pr + '7')).phase, 'idle')
   assert.equal((await send('open')).phase, 'complete')
@@ -224,7 +227,7 @@ test('Local Hermes reuses a signed-in Webapp tab without changing it or accessin
     return [{ ...source, id: 8, url: config.web + '/other/' }, source]
   }
   chrome.tabs.duplicate = async id => { calls.push(['duplicate', id]); return {...source, id:21, index:1} }
-  chrome.tabs.get = async id => id === 9 ? { ...github, index: 5 } : { ...source, id, index: 1 }
+  chrome.tabs.get = async id => id === 9 ? { ...currentTab, index: 5 } : { ...source, id, index: 1 }
   chrome.tabs.update = async (id, opts) => { calls.push(['update', id, opts]); return {} }
   chrome.tabs.move = async (id, opts) => calls.push(['move', id, opts.index])
   chrome.tabs.createSplit = async ids => calls.push(['split', ...ids])

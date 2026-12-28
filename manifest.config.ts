@@ -8,6 +8,7 @@ export default {
   action: { default_title: 'Hermes PR Review settings' },
   options_ui: { page: 'src/options.html', open_in_tab: true },
   permissions: ['storage', 'alarms'],
+  host_permissions: ['https://github.com/*'],
   optional_host_permissions: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*', 'http://[::1]/*'],
   background: { service_worker: 'src/background.ts', type: 'module' as const },
   // GitHub can navigate to a PR without a full page load.

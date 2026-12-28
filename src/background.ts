@@ -115,21 +115,23 @@ async function batch(prs: string[], enqueue: boolean): Promise<BatchReply> {
 }
 
 chrome.runtime.onMessage.addListener((request, sender, respond) => {
-  const tab = sender.tab
-  if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || tab?.id == null) return false
-  if (request?.action === 'batch-start' || request?.action === 'batch-status') {
-    const repo = prListRepo(sender.url ?? '')
-    if (!repo || !Array.isArray(request.prs) || request.prs.length === 0 || request.prs.length > batchLimit ||
-        !request.prs.every((url: unknown) => typeof url === 'string' && prUrl(url) === url && url.toLowerCase().startsWith(`${repo}/pull/`))) return false
-    const unique = new Map<string, string>(request.prs.map((pr: string) => [pr.toLowerCase(), pr]))
-    batch([...unique.values()], request.action === 'batch-start')
-      .then(respond, () => respond({ states: {}, message: 'Could not load batch review status.' }))
-    return true
-  }
-  const pr = prUrl(sender.url ?? '')
-  if (!pr || pr !== request?.pr || !['status', 'review', 'again', 'settings', 'open'].includes(request.action)) return false
-  const source = { ...tab, id: tab.id }
-  navigator.locks.request(pr.toLowerCase(), () => handle(request.action, pr, source))
-    .then(respond, error => respond({ phase: 'retry', message: error.message || 'Hermes request failed.' }))
+  const id = sender.tab?.id
+  if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || sender.origin !== 'https://github.com' ||
+      sender.documentLifecycle !== 'active' || id == null) return false
+  const isBatch = request?.action === 'batch-start' || request?.action === 'batch-status'
+  chrome.tabs.get(id).then<View | BatchReply | undefined>(tab => {
+    const url = tab.url ?? ''
+    if (isBatch) {
+      const repo = prListRepo(url)
+      if (!repo || !Array.isArray(request.prs) || request.prs.length === 0 || request.prs.length > batchLimit ||
+          !request.prs.every((url: unknown) => typeof url === 'string' && prUrl(url) === url && url.toLowerCase().startsWith(`${repo}/pull/`))) return
+      const unique = new Map<string, string>(request.prs.map((pr: string) => [pr.toLowerCase(), pr]))
+      return batch([...unique.values()], request.action === 'batch-start')
+    }
+    const pr = prUrl(url)
+    if (!pr || pr !== request?.pr || !['status', 'review', 'again', 'settings', 'open'].includes(request.action)) return
+    return navigator.locks.request(pr.toLowerCase(), () => handle(request.action, pr, { ...tab, id }))
+  }).then(respond, error => respond(isBatch ? { states: {}, message: 'Could not load batch review status.' } :
+    { phase: 'retry', message: error.message || 'Hermes request failed.' }))
   return true
 })
