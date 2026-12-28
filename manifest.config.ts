@@ -1,11 +1,13 @@
+const icons = { 16: 'icon16.png', 32: 'icon32.png', 48: 'icon48.png', 128: 'icon128.png' }
+
 export default {
   manifest_version: 3 as const,
   name: 'Hermes PR Review',
   version: '0.3.1',
   description: 'Review a GitHub pull request with Hermes, then open the same session in Chrome Split View.',
   minimum_chrome_version: '155',
-  icons: { 16: 'icon16.png', 32: 'icon32.png', 48: 'icon48.png', 128: 'icon128.png' },
-  action: { default_title: 'Hermes PR Review settings' },
+  icons,
+  action: { default_title: 'Hermes PR Review settings', default_icon: icons },
   options_ui: { page: 'src/options.html', open_in_tab: true },
   permissions: ['storage', 'alarms'],
   host_permissions: ['https://github.com/*'],

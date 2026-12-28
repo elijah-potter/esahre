@@ -1,4 +1,5 @@
 <script lang="ts">
+  import GitPullRequest from '@lucide/svelte/icons/git-pull-request'
   import {
     defaultReviewPrompt,
     defaultTriagePrompt,
@@ -85,15 +86,7 @@
 
 <main>
   <header>
-    <svg aria-hidden="true" width="44" height="44" viewBox="0 0 44 44" fill="none">
-      <rect width="44" height="44" rx="13" fill="#186441" />
-      <g stroke="white" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round">
-        <path d="M14 16v12m16 0V18a5 5 0 0 0-5-5h-3m3-3-3 3 3 3" />
-        <circle cx="14" cy="13" r="3" />
-        <circle cx="14" cy="31" r="3" />
-        <circle cx="30" cy="31" r="3" />
-      </g>
-    </svg>
+    <GitPullRequest aria-hidden="true" class="extension-icon" size={44} />
     <div>
       <h1>Hermes PR Review</h1>
       <p>Review pull requests on GitHub without posting a comment.</p>
