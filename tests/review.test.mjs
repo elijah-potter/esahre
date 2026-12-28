@@ -108,13 +108,13 @@ test('Split View targets the configured Webapp and the returned session, not the
   assert.throws(() => review.splitOptions({ ...source, splitViewId: 7 }, 'https://chat.example', 'id'), /split/i)
 })
 
-test('Settings request both local ports for tab reuse but never extra hosts for remote Web UIs', () => {
-  assert.equal(typeof review.permissionsFor, 'function')
+test('Previous settings can include a local Web UI permission', () => {
+  assert.equal(typeof review.previousPermissions, 'function')
   const api = 'http://127.0.0.1:8642'
-  assert.deepEqual(review.permissionsFor({ api, web: 'http://127.0.0.1:9120' }), [
+  assert.deepEqual(review.previousPermissions({ api, web: 'http://127.0.0.1:9120' }), [
     'http://127.0.0.1:8642/*',
     'http://127.0.0.1:9120/*',
   ])
-  assert.deepEqual(review.permissionsFor({ api, web: 'https://chat.example' }), ['http://127.0.0.1:8642/*'])
-  assert.deepEqual(review.permissionsFor({ api, web: `${api}/web` }), ['http://127.0.0.1:8642/*'])
+  assert.deepEqual(review.previousPermissions({ api, web: 'https://chat.example' }), ['http://127.0.0.1:8642/*'])
+  assert.deepEqual(review.previousPermissions({ api, web: `${api}/web` }), ['http://127.0.0.1:8642/*'])
 })

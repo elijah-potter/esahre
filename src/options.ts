@@ -2,7 +2,8 @@ import {
   defaultReviewPrompt,
   defaultTriagePrompt,
   efforts,
-  permissionsFor,
+  hostPattern,
+  previousPermissions,
   type SavedSettings,
   settings,
   speeds,
@@ -75,12 +76,12 @@ form.addEventListener('submit', async (event) => {
       prompt: prompt.value,
       triagePrompt: triagePrompt.value,
     })
-    const origins = permissionsFor(next)
+    const origins = [hostPattern(next.api)]
     // Chrome requires the permission request to originate in the submit gesture.
     if (!(await chrome.permissions.request({ origins }))) {
-      throw new Error('Select Save settings and allow Chrome to access the selected Hermes addresses.')
+      throw new Error('Select Save settings and allow Chrome to access the Hermes API.')
     }
-    const stale = previous ? permissionsFor(previous).filter((old) => !origins.includes(old)) : []
+    const stale = previous ? previousPermissions(previous).filter((old) => !origins.includes(old)) : []
     const scope =
       previous && previous.api === next.api && previous.key === next.key ? previous.scope : crypto.randomUUID()
     const config = { ...next, scope }

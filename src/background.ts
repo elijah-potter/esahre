@@ -13,9 +13,9 @@ import {
   type ReviewOptions,
   type SavedSettings,
   type SourceTab,
+  splitOptions,
   type View,
 } from './review.ts'
-import { openSession } from './session.ts'
 
 /** Save before and after POST. The tab and the worker can both disappear. */
 type Checkpoint =
@@ -103,7 +103,7 @@ async function handle(action: Action | 'dispatch', pr: string, tab?: SourceTab):
   const state = await loadReview(config, pr)
   if (action === 'open') {
     if (!tab || state?.phase !== 'complete') throw new Error('No saved Hermes session. Refresh the page.')
-    await openSession(tab, config.web, state.session)
+    await chrome.tabs.create(splitOptions(tab, config.web, state.session))
     return reviewView(state)
   }
   const statusOnly = action === 'status' || (action === 'dispatch' && state?.phase !== 'queued')

@@ -104,7 +104,7 @@ export function hostPattern(api: string): string {
   return `${protocol}//${hostname}:${port || (protocol === 'https:' ? '443' : '80')}/*`
 }
 
-export function permissionsFor({ api, web }: Pick<Settings, 'api' | 'web'>): string[] {
+export function previousPermissions({ api, web }: Pick<Settings, 'api' | 'web'>): string[] {
   const origins = new Set([hostPattern(api)])
   if (isLocal(web)) origins.add(hostPattern(web))
   return [...origins]

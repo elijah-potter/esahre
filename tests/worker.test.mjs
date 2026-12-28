@@ -349,35 +349,13 @@ test('Triage verifies the repository and restores its run without another submis
   assert.equal(posts[1], `Triage all open PRs in the repository linked below.\n\n${triage}`)
 })
 
-test('Local Hermes reuses a signed-in Webapp tab without changing it or accessing its credentials', async () => {
+test('Local Hermes opens the session directly without an existing Web UI tab', async () => {
   await import('../src/background.ts?local')
   config.web = 'http://127.0.0.1:9120'
   config.api = 'http://127.0.0.1:8642'
   store[`A:${pr.toLowerCase()}`] = { phase: 'complete', session: 'stored-review', text: 'ok' }
-  const calls = []
-  const source = { id: 18, index: 0, windowId: 5, groupId: -1, pinned: false, url: `${config.web}/#/existing` }
-  const github = { ...sender.tab, index: 4, groupId: -1 }
-  chrome.tabs.query = async ({ windowId, url }) => {
-    assert.equal(windowId, 5)
-    assert.equal(url, 'http://127.0.0.1:9120/*')
-    return [{ ...source, id: 8, url: `${config.web}/other/` }, source]
-  }
-  chrome.tabs.duplicate = async (id) => {
-    calls.push(['duplicate', id])
-    return { ...source, id: 21, index: 1 }
-  }
-  chrome.tabs.get = async (id) => (id === 9 ? { ...currentTab, index: 5 } : { ...source, id, index: 1 })
-  chrome.tabs.update = async (id, opts) => {
-    calls.push(['update', id, opts])
-    return {}
-  }
-  chrome.tabs.move = async (id, opts) => calls.push(['move', id, opts.index])
-  chrome.tabs.createSplit = async (ids) => calls.push(['split', ...ids])
-  assert.equal((await send('open', { tab: github })).phase, 'complete')
-  assert.deepEqual(calls, [
-    ['duplicate', 18],
-    ['move', 21, 5],
-    ['split', 9, 21],
-    ['update', 21, { active: true, url: `${config.web}/#/stored-review` }],
+  assert.equal((await send('open')).phase, 'complete')
+  assert.deepEqual(opened, [
+    { url: `${config.web}/#/stored-review`, splitWithTabId: 9, windowId: 5, pinned: false, active: true },
   ])
 })
