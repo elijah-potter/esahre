@@ -1,4 +1,12 @@
-import { defaultReviewPrompt, efforts, permissionsFor, type SavedSettings, settings, speeds } from './review.ts'
+import {
+  defaultReviewPrompt,
+  defaultTriagePrompt,
+  efforts,
+  permissionsFor,
+  type SavedSettings,
+  settings,
+  speeds,
+} from './review.ts'
 
 function required<K extends keyof HTMLElementTagNameMap>(tag: K, id?: string) {
   const selector = id ? `${tag}#${id}` : tag
@@ -17,11 +25,13 @@ const model = required('input', 'model')
 const effort = required('select', 'effort')
 const speed = required('select', 'speed')
 const prompt = required('textarea', 'prompt')
+const triagePrompt = required('textarea', 'triagePrompt')
 let previous: SavedSettings | undefined
 
 for (const id of efforts) effort.add(new Option(id || 'Hermes default', id))
 for (const [id, label] of Object.entries(speeds)) speed.add(new Option(label, id))
 prompt.value = defaultReviewPrompt
+triagePrompt.value = defaultTriagePrompt
 required('code', 'origin').textContent = `chrome-extension://${chrome.runtime.id}`
 
 function showError(error: unknown) {
@@ -33,6 +43,7 @@ function populate(config: SavedSettings) {
   previous = config
   for (const field of [api, web, key, model, effort, speed]) field.value = config[field.id as keyof SavedSettings] ?? ''
   prompt.value = config.prompt ?? defaultReviewPrompt
+  triagePrompt.value = config.triagePrompt ?? defaultTriagePrompt
 }
 
 async function load() {
@@ -62,6 +73,7 @@ form.addEventListener('submit', async (event) => {
       speed: speed.value,
       key: key.value,
       prompt: prompt.value,
+      triagePrompt: triagePrompt.value,
     })
     const origins = permissionsFor(next)
     // Chrome requires the permission request to originate in the submit gesture.

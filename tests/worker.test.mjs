@@ -313,6 +313,42 @@ test('A lost admission reuses its key, and a lost poll never resubmits the revie
   assert.equal(polls, 2)
 })
 
+test('Triage verifies the repository and restores its run without another submission', async (t) => {
+  const triage = 'https://github.com/automattic/harper/pulls'
+  const url = 'https://github.com/Automattic/harper/pulls?q=is%3Aclosed&page=2'
+  const sendTriage = (action, currentUrl = url) => message({ action, triage }, {}, currentUrl)
+  const posts = []
+  config.prompt = 'Review only.'
+  config.triagePrompt = 'Sort by urgency.'
+  await serveHermes(t, async (req, res) => {
+    if (req.method === 'POST') {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      posts.push(JSON.parse(body).input)
+      res.end(JSON.stringify({ run_id: 'triage-job' }))
+    } else {
+      assert.equal(req.url, '/v1/runs/triage-job')
+      res.end(JSON.stringify({ status: 'completed', session_id: 'triage-chat', output: 'Triage ready' }))
+    }
+  })
+  await import('../src/background.ts?triage')
+  assert.equal(await sendTriage('review', pr), null)
+  assert.equal(await sendTriage('review', 'https://github.com/another/repo/pulls'), null)
+  assert.equal((await sendTriage('review')).phase, 'running')
+  assert.equal((await sendTriage('review')).phase, 'running')
+  await import('../src/background.ts?triageRestart')
+  await onAlarm(alarms.get(triage))
+  assert.ok(!alarms.has(triage))
+  assert.equal((await sendTriage('review')).text, 'Triage ready')
+  assert.equal((await send('status')).phase, 'idle')
+  assert.equal((await sendTriage('open')).phase, 'complete')
+  assert.equal(opened[0].url, 'https://chat.example/#/triage-chat')
+  assert.deepEqual(posts, [`Sort by urgency.\n\n${triage}`])
+  config.triagePrompt = undefined
+  assert.equal((await sendTriage('again')).phase, 'running')
+  assert.equal(posts[1], `Triage all open PRs in the repository linked below.\n\n${triage}`)
+})
+
 test('Local Hermes reuses a signed-in Webapp tab without changing it or accessing its credentials', async () => {
   await import('../src/background.ts?local')
   config.web = 'http://127.0.0.1:9120'

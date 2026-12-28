@@ -198,6 +198,8 @@ test('Remote options request only the API host, restrict storage, and never copy
   field('effort').value = 'high'
   field('speed').value = 'priority'
   field('prompt').value = 'Check tests.'
+  assert.equal(field('triagePrompt').value, 'Triage all open PRs in the repository linked below.')
+  field('triagePrompt').value = 'Sort by urgency.'
   field('model').value = 'model-a'
   const save = async () => {
     win.document.querySelector('form').requestSubmit()
@@ -212,6 +214,7 @@ test('Remote options request only the API host, restrict storage, and never copy
   assert.equal(saved.effort, 'high')
   assert.equal(saved.speed, 'priority')
   assert.equal(saved.prompt, 'Check tests.')
+  assert.equal(saved.triagePrompt, 'Sort by urgency.')
   assert.equal(saved.model, 'model-a')
   assert.equal(saved.key, 'fixture-only')
   const scope = saved.scope
@@ -222,6 +225,13 @@ test('Remote options request only the API host, restrict storage, and never copy
   assert.equal(saved.scope, scope)
   assert.equal(saved.prompt, undefined)
   assert.match(field('prompt').value, /simplicity and verifiability/)
+  assert.equal(saved.triagePrompt, 'Sort by urgency.')
+  field('prompt').value = 'Check tests.'
+  field('triagePrompt').value = '  '
+  await save()
+  assert.equal(saved.prompt, 'Check tests.')
+  assert.equal(saved.triagePrompt, undefined)
+  assert.equal(field('triagePrompt').value, 'Triage all open PRs in the repository linked below.')
   field('api').value = 'https://elsewhere.example'
   field('api').dispatchEvent(new win.Event('input', { bubbles: true }))
   assert.equal(field('key').value, '')
@@ -273,6 +283,55 @@ test('The PR list queues only selected reviews and disables saved and queued row
   assert.deepEqual(starts, [[pr]])
   assert.ok(element.disabled && first.querySelector('input').disabled)
   assert.match(controls.querySelector('[role=status]').textContent, /1 queued/)
+})
+
+test('Triage starts once from an empty filtered PR list and restores its result on return', async (t) => {
+  const url = 'https://github.com/Automattic/harper/pulls?q=is%3Aclosed&page=2'
+  const win = await page(
+    t,
+    '<main><div style="display: contents"><div id="pr-list-view-container"><ul role="list" data-listview-component="items-list"></ul></div></div></main>',
+    url,
+  )
+  const panels = capturePanels(win)
+  const buttons = captureButtons(win)
+  const calls = []
+  const triage = 'https://github.com/automattic/harper/pulls'
+  let view = { phase: 'idle' }
+  win.chrome = {
+    runtime: {
+      sendMessage: async (request) => {
+        calls.push({ ...request })
+        if (request.action === 'review') view = { phase: 'complete', text: '## Triage ready' }
+        return view
+      },
+    },
+  }
+  win.eval(await bundle('src/content.ts'))
+  const { element, listener } = buttons.get('Triage all')
+  assert.ok(buttons.get('Review selected').element.disabled)
+  element.click()
+  assert.deepEqual(calls, [{ action: 'status', triage }])
+  assert.equal(win.document.querySelector('.hermes-pr-triage'), null)
+  listener({ isTrusted: true })
+  listener({ isTrusted: true })
+  await delay(5)
+  const host = win.document.querySelector('.hermes-pr-triage')
+  assert.equal(host.nextElementSibling.firstElementChild.id, 'pr-list-view-container')
+  assert.equal(element.getAttribute('aria-expanded'), 'true')
+  assert.equal(panels[1].querySelector('article h2').textContent, 'Triage ready')
+  win.history.pushState({}, '', pr)
+  win.document.dispatchEvent(new win.Event('turbo:load'))
+  assert.ok(!host.isConnected)
+  win.history.pushState({}, '', url)
+  win.document.dispatchEvent(new win.Event('turbo:load'))
+  await delay(5)
+  assert.equal(win.document.querySelectorAll('.hermes-pr-triage').length, 1)
+  assert.equal(panels.at(-1).querySelector('article h2').textContent, 'Triage ready')
+  assert.deepEqual(calls, [
+    { action: 'status', triage },
+    { action: 'review', triage },
+    { action: 'status', triage },
+  ])
 })
 
 test('Retry reconnects an interrupted request but a terminal failure offers a new review', async (t) => {

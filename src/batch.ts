@@ -1,5 +1,6 @@
+import { mountPanel } from './panel.ts'
 import styles from './review.css?inline'
-import { type BatchReply, batchLimit, canQueue, type ListState, prListRepo, prUrl } from './review.ts'
+import { type BatchReply, batchLimit, canQueue, type ListState, prListRepo, prUrl, type View } from './review.ts'
 
 const labels: Record<ListState, string> = {
   idle: '',
@@ -26,11 +27,40 @@ function mountList(repo: string, anchor: Element) {
   const button = document.createElement('button')
   button.type = 'button'
   button.textContent = 'Review selected'
+  const triage = document.createElement('button')
+  triage.type = 'button'
+  triage.textContent = 'Triage all'
+  triage.setAttribute('aria-expanded', 'false')
+  const target = `${repo}/pulls`
+  const isCurrent = () => host.isConnected && prListRepo(location.href) === repo
+  let panel: ReturnType<typeof mountPanel> | undefined
+
+  function showTriage() {
+    const next = mountPanel(target, true)
+    next.host.classList.add('hermes-pr-triage')
+    next.host.tabIndex = -1
+    anchor.before(next.host)
+    triage.setAttribute('aria-expanded', 'true')
+    panel = next
+    return next
+  }
+
+  async function restoreTriage() {
+    const view = (await chrome.runtime.sendMessage({ action: 'status', triage: target })) as View | undefined
+    if (isCurrent() && !panel && view?.phase && view.phase !== 'idle') showTriage().display(view)
+  }
+
+  triage.addEventListener('click', (event) => {
+    if (!event.isTrusted || !isCurrent()) return
+    if (!panel) void showTriage().send('review')
+    panel?.host.focus()
+  })
   const note = document.createElement('span')
   note.setAttribute('role', 'status')
-  row.append(button, note)
+  row.append(button, triage, note)
   root.append(row)
   anchor.before(host)
+  void restoreTriage().catch(() => undefined)
   const rows = new Map<string, ReturnType<typeof mountRow>>()
   let busy = false
   let reading = false
@@ -45,7 +75,7 @@ function mountList(repo: string, anchor: Element) {
     button.disabled = busy || count === 0 || count > batchLimit
     if (message) note.textContent = message
     else if (count > batchLimit) note.textContent = `Select up to ${batchLimit} PRs.`
-    else note.textContent = count ? `${count} selected` : 'Select pull requests to review with Hermes.'
+    else note.textContent = count ? `${count} selected` : rows.size ? 'Select pull requests to review with Hermes.' : ''
   }
 
   function mountRow(pr: string, link: HTMLAnchorElement) {
@@ -148,6 +178,7 @@ function mountList(repo: string, anchor: Element) {
     },
     remove() {
       clearInterval(timer)
+      panel?.remove()
       for (const { marker } of rows.values()) marker.remove()
       host.remove()
     },
@@ -172,7 +203,13 @@ export function syncBatchList() {
     if (pr?.toLowerCase().startsWith(`${repo}/pull/`)) links.set(pr, link)
   }
   const first = links.values().next().value
-  const anchor = first?.closest('ul[role="list"]') ?? first?.closest('.js-issue-row')
+  const list = document.querySelector('[id$="-list-view-container"]:has([data-listview-component="items-list"])')
+  const listRegion = list?.parentElement?.style.display === 'contents' ? list.parentElement : list
+  const anchor =
+    listRegion ??
+    first?.closest('ul[role="list"]') ??
+    first?.closest('.js-issue-row')?.parentElement ??
+    document.querySelector('#repo-content-pjax-container')
   if (!anchor) {
     clearBatchList()
     return

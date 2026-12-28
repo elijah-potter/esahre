@@ -81,6 +81,12 @@
             The extension sends these instructions and the PR link, not the diff. Queued reviews keep their original
             settings. Clear this field to restore the default prompt.
           </p>
+          <label for="triagePrompt">Triage prompt</label>
+          <textarea id="triagePrompt" rows="4" aria-describedby="triage-prompt-help"></textarea>
+          <p id="triage-prompt-help">
+            The extension sends these instructions and the unfiltered repository PR list link. Clear this field to
+            restore the default triage prompt.
+          </p>
         </section>
         <footer><span id="status" role="status"></span><button type="submit" disabled>Save settings</button></footer>
       </form>

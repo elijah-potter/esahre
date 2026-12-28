@@ -4,10 +4,11 @@ import {
   type BatchReply,
   batchLimit,
   canQueue,
-  defaultReviewPrompt,
+  defaultPromptFor,
   hostPattern,
   type ListState,
   prListRepo,
+  prListUrl,
   prUrl,
   type ReviewOptions,
   type SavedSettings,
@@ -65,11 +66,13 @@ const saveReview = (config: SavedSettings, pr: string, state: Checkpoint) => loc
 
 function prepareReview(config: SavedSettings, pr: string, state?: Checkpoint) {
   const pending = state?.phase === 'submitting' || state?.phase === 'queued' ? state : undefined
-  const { model, effort, speed = '', prompt = defaultReviewPrompt } = config
+  const { model, effort, speed = '' } = config
+  const fallback = defaultPromptFor(pr)
+  const prompt = prListUrl(pr) ? config.triagePrompt : config.prompt
   return {
     pr: pending?.pr ?? pr,
     key: pending?.key ?? crypto.randomUUID(),
-    options: { model, effort, speed, prompt: pending ? defaultReviewPrompt : prompt, ...pending?.options },
+    options: { model, effort, speed, prompt: pending ? fallback : (prompt ?? fallback), ...pending?.options },
   }
 }
 
@@ -99,7 +102,7 @@ async function handle(action: Action | 'dispatch', pr: string, tab?: SourceTab):
   }
   const state = await loadReview(config, pr)
   if (action === 'open') {
-    if (!tab || state?.phase !== 'complete') throw new Error('No saved session for this PR. Refresh the page.')
+    if (!tab || state?.phase !== 'complete') throw new Error('No saved Hermes session. Refresh the page.')
     await openSession(tab, config.web, state.session)
     return reviewView(state)
   }
@@ -116,7 +119,7 @@ async function handle(action: Action | 'dispatch', pr: string, tab?: SourceTab):
 
 // Work queued by an explicit batch click can start after the list tab closes.
 chrome.alarms.onAlarm.addListener(({ name: pr }) => {
-  if (prUrl(pr) !== pr) return
+  if (prUrl(pr) !== pr && prListUrl(pr) !== pr) return
   return navigator.locks
     .request(pr, async () => {
       const view = await handle('dispatch', pr)
@@ -191,10 +194,12 @@ chrome.runtime.onMessage.addListener((request, sender, respond) => {
         const unique = new Map<string, string>(request.prs.map((pr: string) => [pr.toLowerCase(), pr]))
         return batch([...unique.values()], request.action === 'batch-start')
       }
+      if (!['status', 'review', 'again', 'settings', 'open'].includes(request?.action)) return
       const pr = prUrl(url)
-      if (!pr || pr !== request?.pr || !['status', 'review', 'again', 'settings', 'open'].includes(request.action))
-        return
-      return navigator.locks.request(pr.toLowerCase(), () => handle(request.action, pr, { ...tab, id }))
+      const list = prListUrl(url)
+      const target = pr && pr === request.pr ? pr : list && list === request.triage ? list : null
+      if (!target) return
+      return navigator.locks.request(target.toLowerCase(), () => handle(request.action, target, { ...tab, id }))
     })
     .then(respond, (error) =>
       respond(

@@ -29,3 +29,30 @@
     order: calc(var(--region-order-pane-end, 3) + 1);
   }
 }
+
+@media (min-width: 1280px) {
+  [data-component="PageLayout"]:has(.hermes-pr-triage) [data-width="xlarge"] {
+    max-width: none;
+  }
+
+  :has(> .hermes-pr-triage) {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    grid-auto-flow: row dense;
+    column-gap: 16px;
+    align-items: start;
+
+    > * {
+      grid-column: 1 / -1;
+    }
+
+    > .hermes-pr-triage {
+      grid-column: 2;
+    }
+
+    > .hermes-pr-triage + *,
+    > .hermes-pr-triage + * > [id$="-list-view-container"] {
+      grid-column: 1;
+    }
+  }
+}

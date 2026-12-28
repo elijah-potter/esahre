@@ -30,11 +30,11 @@ async function request(config: Settings, path: string, init: RequestInit) {
 }
 
 /** A retry after a lost response must use the same admission key. */
-export async function startRun(config: Settings, pr: string, key: string): Promise<string> {
+export async function startRun(config: Settings, url: string, key: string): Promise<string> {
   const result = await request(config, '', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
-    body: JSON.stringify(reviewRequest(pr, config)),
+    body: JSON.stringify(reviewRequest(url, config)),
   })
   if (typeof result.run_id !== 'string' || !result.run_id) throw new Error('Missing Hermes run ID.')
   return result.run_id
@@ -51,7 +51,7 @@ export async function readRun(config: Settings, id: string): Promise<Progress> {
         typeof run.output !== 'string' ||
         !run.output.trim()
       ) {
-        return { phase: 'failed', message: 'Hermes returned no review or session ID. Check the server version.' }
+        return { phase: 'failed', message: 'Hermes returned no result or session ID. Check the server version.' }
       }
       return { phase: 'complete', session: run.session_id, text: run.output }
     case 'unknown':
@@ -66,8 +66,8 @@ export async function readRun(config: Settings, id: string): Promise<Progress> {
     case 'expired':
     case 'cancelled':
     case 'failed':
-      return { phase: 'failed', message: `Review ${run.status}. Check Hermes before starting a new review.` }
+      return { phase: 'failed', message: `Run ${run.status}. Check Hermes before starting a new run.` }
     default:
-      return { phase: 'failed', message: 'Unknown review status. Check Hermes before starting a new review.' }
+      return { phase: 'failed', message: 'Unknown run status. Check Hermes before starting a new run.' }
   }
 }

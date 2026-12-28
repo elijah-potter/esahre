@@ -55,6 +55,21 @@ test('Runs use bearer auth and an idempotency key, then poll by run ID and retur
   })
 })
 
+test('Triage sends its instructions and repository list link through the same runs endpoint', async (t) => {
+  const url = 'https://github.com/org/repo/pulls'
+  const calls = []
+  const config = await fixture(t, async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    calls.push([req.method, req.url, JSON.parse(body).input])
+    res.end(JSON.stringify({ run_id: 'triage' }))
+  })
+  assert.equal(await client.startRun(config, url, 'triage-key'), 'triage')
+  assert.deepEqual(calls, [
+    ['POST', '/p/work/v1/runs', `Triage all open PRs in the repository linked below.\n\n${url}`],
+  ])
+})
+
 test('Status checks distinguish pending approvals, terminal failures, and incomplete results', async (t) => {
   const config = await fixture(t, (req, res) => {
     const status = req.url.split('/').at(-1)

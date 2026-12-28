@@ -15,6 +15,11 @@ export function prListRepo(url: string): string | null {
   return origin === 'https://github.com' && match ? (origin + match[1]).toLowerCase() : null
 }
 
+export function prListUrl(url: string): string | null {
+  const repo = prListRepo(url)
+  return repo ? `${repo}/pulls` : null
+}
+
 export type ListState = 'idle' | 'queued' | 'submitting' | 'running' | 'complete' | 'failed'
 export type BatchReply = { states: Record<string, ListState>; queued?: number; message?: string }
 
@@ -29,15 +34,18 @@ export interface Settings {
   effort: string
   speed?: string
   prompt?: string
+  triagePrompt?: string
 }
 
 export const defaultReviewPrompt = 'Review this PR for simplicity and verifiability.'
+export const defaultTriagePrompt = 'Triage all open PRs in the repository linked below.'
+export const defaultPromptFor = (url: string) => (prListUrl(url) ? defaultTriagePrompt : defaultReviewPrompt)
 const customPrompt = (prompt?: string) => (prompt?.trim() ? prompt : '')
 export type ReviewOptions = Pick<Settings, 'model' | 'effort' | 'speed' | 'prompt'>
 
-export function reviewRequest(pr: string, { model, effort, speed, prompt }: ReviewOptions) {
+export function reviewRequest(url: string, { model, effort, speed, prompt }: ReviewOptions) {
   return {
-    input: `${customPrompt(prompt) || defaultReviewPrompt}\n\n${pr}`,
+    input: `${customPrompt(prompt) || defaultPromptFor(url)}\n\n${url}`,
     ...(model && { model }),
     ...((effort || speed) && {
       model_options: {
@@ -78,6 +86,7 @@ export function settings(fields: Settings): Settings {
   const speed = fields.speed || ''
   if (!Object.hasOwn(speeds, speed)) throw new Error('Select a supported model speed.')
   const prompt = customPrompt(fields.prompt)
+  const triagePrompt = customPrompt(fields.triagePrompt)
   return {
     api,
     web,
@@ -86,6 +95,7 @@ export function settings(fields: Settings): Settings {
     effort: fields.effort,
     ...(speed && { speed }),
     ...(prompt && { prompt }),
+    ...(triagePrompt && { triagePrompt }),
   }
 }
 

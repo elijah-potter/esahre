@@ -46,6 +46,16 @@ test('A blank prompt restores the default and a custom prompt keeps its formatti
   assert.deepEqual(request('Check tests.\n  Focus on errors.'), { input: `Check tests.\n  Focus on errors.\n\n${pr}` })
 })
 
+test('Repository PR lists have one unfiltered URL and a separate default prompt', () => {
+  const url = 'https://github.com/automattic/harper/pulls'
+  assert.equal(review.prListUrl('https://github.com/Automattic/Harper/pulls/?q=is%3Aclosed&page=2#results'), url)
+  assert.equal(review.prListUrl(pr), null)
+  assert.equal(review.prListUrl('https://github.com.example/automattic/harper/pulls'), null)
+  assert.deepEqual(review.reviewRequest(url, { model: '', effort: '', prompt: '  ' }), {
+    input: `Triage all open PRs in the repository linked below.\n\n${url}`,
+  })
+})
+
 test('Speed selects a service tier independently of thinking effort', () => {
   const request = (speed, effort = '') => review.reviewRequest(pr, { model: '', effort, speed }).model_options
   assert.equal(request(''), undefined)
