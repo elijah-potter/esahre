@@ -1,6 +1,7 @@
 <script lang="ts">
   import GitPullRequest from '@lucide/svelte/icons/git-pull-request'
   import {
+    actionsDiagnosisPrompt,
     defaultReviewPrompt,
     defaultTriagePrompt,
     efforts,
@@ -32,6 +33,7 @@
       speed: config?.speed ?? '',
       prompt: config?.prompt ?? defaultReviewPrompt,
       triagePrompt: config?.triagePrompt ?? defaultTriagePrompt,
+      diagnosisPrompt: config?.diagnosisPrompt ?? actionsDiagnosisPrompt,
     }
   }
 
@@ -157,6 +159,17 @@
       <p id="prompt-help">
         The extension sends these instructions and the PR link, not the diff. Queued reviews keep their original
         settings. Clear this field to restore the default prompt.
+      </p>
+      <label for="diagnosisPrompt">Diagnosis prompt</label>
+      <textarea
+        id="diagnosisPrompt"
+        bind:value={fields.diagnosisPrompt}
+        rows="4"
+        aria-describedby="diagnosis-prompt-help"
+      ></textarea>
+      <p id="diagnosis-prompt-help">
+        The extension sends these instructions and the PR link when diagnosing GitHub Actions. Clear this field to
+        restore the default diagnosis prompt.
       </p>
       <label for="triagePrompt">Triage prompt</label>
       <textarea

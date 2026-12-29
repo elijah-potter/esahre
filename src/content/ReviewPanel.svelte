@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { isBusy, type Preset, type SessionView } from '../protocol.ts'
-  import { type ReviewChoice, seedUrl } from '../review.ts'
+  import type { ReviewChoice } from '../review.ts'
   import { renderAnswer } from './markdown.ts'
   import { listSessions, openSession, openSettings, startSession } from './ProtocolClient.ts'
   import ReviewButton from './ReviewButton.svelte'
@@ -26,7 +26,6 @@
   let legacyActive = $state(false)
   let revision = 0
 
-  const isCurrent = () => host.isConnected && target === seedUrl(location.href)
   const message = (error: unknown) => (error instanceof Error ? error.message : 'Hermes request failed.')
 
   async function refresh() {
@@ -34,33 +33,32 @@
     reading = true
     try {
       const next = await listSessions(target)
-      if (isCurrent() && revision === started) {
+      if (revision === started) {
         sessions = next.sessions
         legacyActive = next.legacyActive ?? false
         note = ''
       }
     } catch (error) {
-      if (isCurrent() && revision === started) note = message(error)
+      if (revision === started) note = message(error)
     } finally {
       if (revision === started) reading = false
     }
   }
 
   async function launch(preset: Preset, choice?: ReviewChoice) {
-    if (starting || !isCurrent()) return
+    if (starting) return
     starting = true
     note = ''
     revision++
     reading = false
     try {
       const { sessionId } = await startSession(target, preset, choice)
-      if (!isCurrent()) return
       if (!sessions.some(({ id }) => id === sessionId)) {
         sessions = [{ id: sessionId, phase: 'submitting', message: 'Checking session status…' }, ...sessions]
       }
       await refresh()
     } catch (error) {
-      if (isCurrent()) note = message(error)
+      note = message(error)
     } finally {
       starting = false
     }
@@ -70,7 +68,7 @@
     try {
       await openSession(id)
     } catch (error) {
-      if (isCurrent()) note = message(error)
+      note = message(error)
     }
   }
 

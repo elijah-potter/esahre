@@ -1,22 +1,19 @@
 import {
   isBusy,
   type ListState,
-  type Preset,
   parseRequest,
   type Reply,
   type Request,
+  type RequestOf,
   reply,
+  type SessionInput,
   type SessionView,
 } from '../protocol.ts'
 import {
-  actionsDiagnosisPrompt,
-  defaultPromptFor,
   hostPattern,
   prListRepo,
-  prListUrl,
   prUrl,
   type ReviewChoice,
-  type ReviewOptions,
   type SavedSettings,
   type SourceTab,
   seedUrl,
@@ -24,9 +21,10 @@ import {
 } from '../review.ts'
 import { listModels, prepareArchivedSession, readRun, readSession, startRun } from './hermes.ts'
 
+type RequestTab = SourceTab & { url?: string }
 type SessionRecord = { seedUrl: string | null; runId: string | null }
 type Pending = { scope: string; url: string } & (
-  | { queued: true; key: string; options: ReviewOptions }
+  | { queued: true; key: string; input: string; options: ReviewChoice }
   | { queued: false; failure?: string }
 )
 type Legacy =
@@ -44,6 +42,7 @@ const diagnosisPrefix = 'diagnosis:'
 const alarmName = (id: string) => `${sessionPrefix}${id}`
 const pendingKey = (id: string) => `${pendingPrefix}${id}`
 const uncertainSubmission = 'Submission could not be confirmed. Check Hermes before starting a new run.'
+const unstartedSubmission = 'This queued session did not start. Start a new session.'
 const lockSession = <T>(id: string, fn: () => Promise<T>) => navigator.locks.request(alarmName(id), fn)
 const lockPage = <T>(url: string, fn: () => Promise<T>) => navigator.locks.request(`page:${url}`, fn)
 const missingSettings = 'Save Hermes settings before starting a session.'
@@ -83,31 +82,21 @@ function pageSessions(data: Record<string, unknown>, target: string, scope: stri
   return [...new Set(ids.reverse())]
 }
 
-function optionsFor(config: SavedSettings, url: string, preset: Preset, choice?: ReviewChoice): ReviewOptions {
-  const prompts = { diagnosis: actionsDiagnosisPrompt, triage: config.triagePrompt, review: config.prompt }
-  const prompt = prompts[preset]
-  return {
-    model: choice?.model || config.model,
-    effort: choice?.effort || config.effort,
-    speed: choice?.speed || config.speed || '',
-    prompt: prompt ?? defaultPromptFor(url),
-  }
-}
-
 const savePending = (id: string, pending: Pending) => local.set({ [pendingKey(id)]: pending })
 
 async function submit(config: SavedSettings, id: string, pending: Extract<Pending, { queued: true }>) {
-  const { scope, url, options, key } = pending
+  const { scope, url, options, key, input } = pending
   const started = { scope, url, queued: false } as const
   await savePending(id, started)
-  const preparationError = await prepareArchivedSession(config, id).catch(errorText)
+  const preparationError =
+    typeof input === 'string' ? await prepareArchivedSession(config, id).catch(errorText) : unstartedSubmission
   if (preparationError !== undefined) {
     await savePending(id, { ...started, failure: preparationError })
     await chrome.alarms.clear(alarmName(id))
     return
   }
   try {
-    const runId = await startRun({ ...config, ...options }, url, key, id)
+    const runId = await startRun({ ...config, ...options }, input, key, id)
     await saveSession(id, { seedUrl: seedUrl(url), runId })
   } catch (error) {
     if (error instanceof Error && 'status' in error && (error.status === 400 || error.status === 409)) {
@@ -119,14 +108,20 @@ async function submit(config: SavedSettings, id: string, pending: Extract<Pendin
   await local.remove(pendingKey(id))
 }
 
-async function begin(config: SavedSettings, url: string, preset: Preset, choice?: ReviewChoice, batchIndex?: number) {
+async function begin(config: SavedSettings, session: SessionInput, choice?: ReviewChoice, batchIndex?: number) {
   const key = crypto.randomUUID()
   const id = `review-${key}`
+  const options = {
+    model: choice?.model || config.model,
+    effort: choice?.effort || config.effort,
+    speed: choice?.speed || config.speed || '',
+  }
   const pending = {
     scope: config.scope,
     key,
-    url,
-    options: optionsFor(config, url, preset, choice),
+    url: session.seedUrl,
+    input: session.input,
+    options,
     queued: true,
   } as const
   await lockSession(id, async () => {
@@ -246,7 +241,7 @@ async function migrateLegacy(config: SavedSettings, name: string): Promise<boole
       }
     })
   } else if (state.phase === 'queued' || state.phase === 'submitting') {
-    const failure = state.phase === 'queued' ? 'This queued session did not start. Start a new session.' : undefined
+    const failure = state.phase === 'queued' ? unstartedSubmission : undefined
     await savePending(`legacy-${state.key}`, { scope: config.scope, url, queued: false, failure })
   }
   await local.remove(key)
@@ -336,110 +331,158 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
   return check().catch(() => undefined)
 })
 
-async function handle(request: Request, tab: SourceTab & { url?: string }): Promise<Reply | undefined> {
-  const url = tab.url ?? ''
-  const target = seedUrl(url)
-  if (request.kind === 'openSettings') {
+async function getApiContext() {
+  const config = await getConfig()
+  return { config, access: config !== undefined && (await hasAccess(config)) }
+}
+
+async function requireApiConfig() {
+  const { config, access } = await getApiContext()
+  if (!config) {
     await chrome.runtime.openOptionsPage()
-    return reply(request.kind, {})
+    throw new Error(missingSettings)
+  }
+  if (!access) {
+    throw new Error(accessDenied)
+  }
+  return config
+}
+
+function isBatchForRepo(url: string, seedUrls: string[]) {
+  const repo = prListRepo(url)
+  if (repo === null) {
+    return false
+  }
+  const prefix = `${repo}/pull/`
+  return seedUrls.every((value) => prUrl(value) === value && value.toLowerCase().startsWith(prefix))
+}
+
+async function handleOpenSettings() {
+  await chrome.runtime.openOptionsPage()
+  return reply('openSettings', {})
+}
+
+async function handleGetPromptSettings() {
+  const { prompt: review, diagnosisPrompt: diagnosis, triagePrompt: triage } = (await getConfig()) ?? {}
+  return reply('getPromptSettings', { prompts: { review, diagnosis, triage } })
+}
+
+async function handleListModels() {
+  const { config, access } = await getApiContext()
+  const models = config && access ? await listModels(config).catch(() => []) : []
+  return reply('listModels', { models })
+}
+
+async function handleListSessions(request: RequestOf<'listSessions'>, url: string) {
+  const target = seedUrl(url)
+  if (!target || seedUrl(request.seedUrl) !== target) {
+    return
+  }
+  const { config, access } = await getApiContext()
+  if (!config) {
+    return reply(request.kind, { sessions: [] })
+  }
+  const legacyActive = access && (await lockPage(target, () => migratePage(config, target)))
+  const data: Record<string, unknown> = await local.get(null)
+  const views = await Promise.all(
+    pageSessions(data, target, config.scope).map((id) =>
+      access ? sessionView(config, id) : { id, phase: 'unavailable' as const, message: accessDenied },
+    ),
+  )
+  return reply(request.kind, {
+    sessions: views.filter((view) => view !== undefined),
+    ...(legacyActive && { legacyActive }),
+  })
+}
+
+async function handleStartSession(request: RequestOf<'startSession'>, url: string) {
+  const target = seedUrl(url)
+  if (!target || seedUrl(request.seedUrl) !== target) {
+    return
+  }
+  const config = await requireApiConfig()
+  const sessionId = await lockPage(target, () => begin(config, request, request.choice))
+  return reply(request.kind, { sessionId })
+}
+
+async function handleOpenSession(request: RequestOf<'openSession'>, tab: RequestTab) {
+  const target = seedUrl(tab.url ?? '')
+  if (!target || !validId(request.sessionId)) {
+    return
   }
   const config = await getConfig()
-  const access = config && (await hasAccess(config))
+  if (!config) {
+    return
+  }
+  const data = await local.get(request.sessionId)
+  if (sessionRecord(data[request.sessionId])?.seedUrl !== target) {
+    return
+  }
+  await chrome.tabs.create(splitOptions(tab, config.web, request.sessionId))
+  return reply(request.kind, {})
+}
+
+async function handleStartBatch(request: RequestOf<'startBatch'>, url: string) {
+  if (
+    !isBatchForRepo(
+      url,
+      request.items.map((item) => item.seedUrl),
+    )
+  ) {
+    return
+  }
+  const config = await requireApiConfig()
+  const items = new Map(request.items.map((item) => [item.seedUrl.toLowerCase(), item]))
+  const results = await Promise.allSettled(
+    [...items.values()].map((item, index) =>
+      lockPage(item.seedUrl.toLowerCase(), async () => {
+        if (isBusy(await batchState(config, item.seedUrl))) {
+          return false
+        }
+        await begin(config, item, request.choice, index)
+        return true
+      }),
+    ),
+  )
+  return reply(request.kind, {
+    queued: results.filter((result) => result.status === 'fulfilled' && result.value).length,
+    failed: results.filter((result) => result.status === 'rejected').length,
+  })
+}
+
+async function handleGetBatchStatus(request: RequestOf<'getBatchStatus'>, url: string) {
+  if (!isBatchForRepo(url, request.seedUrls)) {
+    return
+  }
+  const { config, access } = await getApiContext()
+  const entries = await Promise.all(
+    request.seedUrls.map(async (value) => {
+      const state = config && access ? await lockPage(value.toLowerCase(), () => batchState(config, value)) : 'idle'
+      return [value, state] as const
+    }),
+  )
+  return reply(request.kind, { states: Object.fromEntries(entries) })
+}
+
+function handleRequest(request: Request, tab: RequestTab): Promise<Reply | undefined> {
+  const url = tab.url ?? ''
   switch (request.kind) {
+    case 'openSettings':
+      return handleOpenSettings()
+    case 'getPromptSettings':
+      return handleGetPromptSettings()
     case 'listModels':
-      return reply(request.kind, { models: config && access ? await listModels(config).catch(() => []) : [] })
-    case 'listSessions': {
-      if (!target || seedUrl(request.seedUrl) !== target) {
-        return
-      }
-      if (!config) {
-        return reply(request.kind, { sessions: [] })
-      }
-      const legacyActive = access && (await lockPage(target, () => migratePage(config, target)))
-      const data: Record<string, unknown> = await local.get(null)
-      const views = await Promise.all(
-        pageSessions(data, target, config.scope).map((id) =>
-          access ? sessionView(config, id) : { id, phase: 'unavailable' as const, message: accessDenied },
-        ),
-      )
-      return reply(request.kind, {
-        sessions: views.filter((view) => view !== undefined),
-        ...(legacyActive && { legacyActive }),
-      })
-    }
-    case 'startSession': {
-      const source = request.preset === 'triage' ? prListUrl(url) : prUrl(url)
-      if (!source || !target || seedUrl(request.seedUrl) !== target) {
-        return
-      }
-      if (!config) {
-        await chrome.runtime.openOptionsPage()
-        throw new Error(missingSettings)
-      }
-      if (!access) {
-        throw new Error(accessDenied)
-      }
-      const sessionId = await lockPage(target, () => begin(config, source, request.preset, request.choice))
-      return reply(request.kind, { sessionId })
-    }
-    case 'openSession': {
-      if (!config || !target || !validId(request.sessionId)) {
-        return
-      }
-      const data = await local.get(request.sessionId)
-      if (sessionRecord(data[request.sessionId])?.seedUrl !== target) {
-        return
-      }
-      await chrome.tabs.create(splitOptions(tab, config.web, request.sessionId))
-      return reply(request.kind, {})
-    }
+      return handleListModels()
+    case 'listSessions':
+      return handleListSessions(request, url)
+    case 'startSession':
+      return handleStartSession(request, url)
+    case 'openSession':
+      return handleOpenSession(request, tab)
     case 'startBatch':
-    case 'getBatchStatus': {
-      const repo = prListRepo(url)
-      if (
-        !repo ||
-        !request.seedUrls.every((value) => prUrl(value) === value && value.toLowerCase().startsWith(`${repo}/pull/`))
-      ) {
-        return
-      }
-      const urls = [...new Map(request.seedUrls.map((value) => [value.toLowerCase(), value])).values()]
-      if (request.kind === 'getBatchStatus') {
-        const entries = await Promise.all(
-          request.seedUrls.map(
-            async (value) =>
-              [
-                value,
-                config && access
-                  ? await lockPage(value.toLowerCase(), () => batchState(config, value))
-                  : ('idle' as const),
-              ] as const,
-          ),
-        )
-        return reply(request.kind, { states: Object.fromEntries(entries) })
-      }
-      if (!config) {
-        await chrome.runtime.openOptionsPage()
-        throw new Error(missingSettings)
-      }
-      if (!access) {
-        throw new Error(accessDenied)
-      }
-      const results = await Promise.allSettled(
-        urls.map((value, index) =>
-          lockPage(value.toLowerCase(), async () => {
-            if (isBusy(await batchState(config, value))) {
-              return false
-            }
-            await begin(config, value, 'review', request.choice, index)
-            return true
-          }),
-        ),
-      )
-      return reply(request.kind, {
-        queued: results.filter((result) => result.status === 'fulfilled' && result.value).length,
-        failed: results.filter((result) => result.status === 'rejected').length,
-      })
-    }
+      return handleStartBatch(request, url)
+    case 'getBatchStatus':
+      return handleGetBatchStatus(request, url)
   }
 }
 
@@ -460,7 +503,7 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
   }
   chrome.tabs
     .get(id)
-    .then((tab) => handle(request, { ...tab, id }))
+    .then((tab) => handleRequest(request, { ...tab, id }))
     .then(respond, (error: unknown) => respond({ kind: 'error', message: errorText(error) }))
   return true
 })

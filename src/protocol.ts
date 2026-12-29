@@ -1,6 +1,8 @@
 import { batchLimit, type ReviewChoice, reviewChoice } from './review.ts'
 
 export type Preset = 'review' | 'diagnosis' | 'triage'
+export type PromptSettings = Partial<Record<Preset, string>>
+export type SessionInput = { seedUrl: string; input: string }
 export type ListState = 'idle' | 'queued' | 'submitting' | 'running' | 'complete' | 'failed'
 export type SessionView = { id: string; canOpen?: false } & (
   | { phase: 'complete'; text: string }
@@ -8,14 +10,15 @@ export type SessionView = { id: string; canOpen?: false } & (
 )
 
 type Protocol = {
+  getPromptSettings: { request: Record<never, never>; reply: { prompts: PromptSettings } }
   startSession: {
-    request: { seedUrl: string; preset: Preset; choice?: ReviewChoice }
+    request: SessionInput & { choice?: ReviewChoice }
     reply: { sessionId: string }
   }
   listSessions: { request: { seedUrl: string }; reply: { sessions: SessionView[]; legacyActive?: boolean } }
   openSession: { request: { sessionId: string }; reply: Record<never, never> }
   startBatch: {
-    request: { seedUrls: string[]; choice?: ReviewChoice }
+    request: { items: SessionInput[]; choice?: ReviewChoice }
     reply: { queued: number; failed: number }
   }
   getBatchStatus: { request: { seedUrls: string[] }; reply: { states: Record<string, ListState> } }
@@ -34,23 +37,36 @@ export const reply = <K extends Kind>(kind: K, fields: Protocol[K]['reply']): Re
 export const isBusy = (phase: SessionView['phase'] | ListState) =>
   phase === 'queued' || phase === 'submitting' || phase === 'running'
 
+function parseSessionInput(value: unknown): SessionInput | undefined {
+  if (!value || typeof value !== 'object') return
+  const { seedUrl, input } = value as Record<string, unknown>
+  if (typeof seedUrl === 'string' && typeof input === 'string' && input.trim()) return { seedUrl, input }
+}
+
 export function parseRequest(message: unknown): Request | undefined {
   if (!message || typeof message !== 'object' || !('kind' in message)) return
   const fields = message as Record<string, unknown>
-  const { kind, seedUrl, seedUrls, sessionId, preset } = fields
+  const { kind, seedUrl, seedUrls, sessionId, items } = fields
   switch (kind) {
-    case 'startSession':
-      if (typeof seedUrl === 'string' && (preset === 'review' || preset === 'diagnosis' || preset === 'triage')) {
-        return { kind, seedUrl, preset, choice: reviewChoice(fields.choice) }
-      }
+    case 'startSession': {
+      const session = parseSessionInput(fields)
+      if (session) return { kind, ...session, choice: reviewChoice(fields.choice) }
       return
+    }
     case 'listSessions':
       if (typeof seedUrl === 'string') return { kind, seedUrl }
       return
     case 'openSession':
       if (typeof sessionId === 'string') return { kind, sessionId }
       return
-    case 'startBatch':
+    case 'startBatch': {
+      if (!Array.isArray(items) || !items.length || items.length > batchLimit) return
+      const sessions = items.map(parseSessionInput)
+      if (sessions.every((session) => session !== undefined)) {
+        return { kind, items: sessions, choice: reviewChoice(fields.choice) }
+      }
+      return
+    }
     case 'getBatchStatus':
       if (
         Array.isArray(seedUrls) &&
@@ -58,9 +74,10 @@ export function parseRequest(message: unknown): Request | undefined {
         seedUrls.length <= batchLimit &&
         seedUrls.every((url) => typeof url === 'string')
       ) {
-        return kind === 'startBatch' ? { kind, seedUrls, choice: reviewChoice(fields.choice) } : { kind, seedUrls }
+        return { kind, seedUrls }
       }
       return
+    case 'getPromptSettings':
     case 'listModels':
     case 'openSettings':
       return { kind }

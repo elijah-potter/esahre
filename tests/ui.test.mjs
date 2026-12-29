@@ -6,7 +6,7 @@ import { test } from 'vitest'
 import { bundle } from '../vite.config.ts'
 
 const pr = 'https://github.com/Automattic/harper/pull/5331'
-const seed = pr.toLowerCase()
+const promptSettings = (prompts = {}) => ({ kind: 'getPromptSettings', prompts })
 const history = (...sessions) => ({ kind: 'listSessions', sessions })
 const complete = (text, id = 'saved') => ({ id, phase: 'complete', text })
 
@@ -69,7 +69,7 @@ test('GitHub navigation mounts one control and drops a late result for a differe
   await visit(`${pr}/files`)
   assert.equal(calls.length, 1)
   assert.equal(calls[0].kind, 'listSessions')
-  assert.equal(calls[0].seedUrl, seed)
+  assert.equal(calls[0].seedUrl, pr)
   await visit(`${pr}1`)
   assert.equal(calls.length, 2)
   calls[0].resolve(history(complete('wrong PR')))
@@ -153,7 +153,7 @@ test('The same panel moves between the conversation column and the header fallba
   await delay(15)
   assert.equal(header.nextElementSibling, panel)
   assert.equal(document.querySelectorAll('aside[aria-label="Hermes review"]').length, 1)
-  assert.deepEqual(calls, [{ kind: 'listSessions', seedUrl: seed }])
+  assert.deepEqual(calls, [{ kind: 'listSessions', seedUrl: pr }])
 })
 
 test('Remote options request only the API host, restrict storage, and never copy the key to another address', async (t) => {
@@ -202,6 +202,8 @@ test('Remote options request only the API host, restrict storage, and never copy
   set('effort', 'high')
   set('speed', 'priority')
   set('prompt', 'Check tests.')
+  assert.match(field('diagnosisPrompt').value, /Diagnose the GH Actions run/)
+  set('diagnosisPrompt', 'Check the build logs.')
   assert.equal(field('triagePrompt').value, 'Triage all open PRs in the repository linked below.')
   set('triagePrompt', 'Sort by urgency.')
   set('model', 'model-a')
@@ -218,6 +220,7 @@ test('Remote options request only the API host, restrict storage, and never copy
   assert.equal(saved.effort, 'high')
   assert.equal(saved.speed, 'priority')
   assert.equal(saved.prompt, 'Check tests.')
+  assert.equal(saved.diagnosisPrompt, 'Check the build logs.')
   assert.equal(saved.triagePrompt, 'Sort by urgency.')
   assert.equal(saved.model, 'model-a')
   assert.equal(saved.key, 'fixture-only')
@@ -225,10 +228,13 @@ test('Remote options request only the API host, restrict storage, and never copy
   assert.ok(scope)
   set('speed', '')
   set('prompt', '')
+  set('diagnosisPrompt', '  ')
   await save()
   assert.equal(saved.scope, scope)
   assert.equal(saved.prompt, undefined)
+  assert.equal(saved.diagnosisPrompt, undefined)
   assert.match(field('prompt').value, /simplicity and verifiability/)
+  assert.match(field('diagnosisPrompt').value, /Diagnose the GH Actions run/)
   assert.equal(saved.triagePrompt, 'Sort by urgency.')
   set('prompt', 'Check tests.')
   set('triagePrompt', '  ')
@@ -264,9 +270,10 @@ test('The PR list can queue completed rows and disables rows with queued work', 
   const starts = []
   win.chrome = {
     runtime: {
-      sendMessage: async ({ kind, seedUrls }) => {
+      sendMessage: async ({ kind, items }) => {
+        if (kind === 'getPromptSettings') return promptSettings({ review: 'Check batch tests.' })
         if (kind === 'startBatch') {
-          starts.push([...seedUrls])
+          starts.push([...items].map((item) => ({ ...item })))
           states[`${pr}1`] = 'queued'
           return { kind, queued: 1, failed: 0 }
         }
@@ -286,7 +293,7 @@ test('The PR list can queue completed rows and disables rows with queued work', 
   assert.deepEqual(starts, [])
   trustedClick(element)
   await delay(0)
-  assert.deepEqual(starts, [[`${pr}1`]])
+  assert.deepEqual(starts, [[{ seedUrl: `${pr}1`, input: `Check batch tests.\n\n${pr}1` }]])
   assert.ok(element.disabled && saved.querySelector('input').disabled)
   assert.ok(!first.querySelector('input').disabled)
   assert.match(controls.querySelector('[role=status]').textContent, /1 queued/)
@@ -308,6 +315,7 @@ test('Triage starts once from an empty filtered PR list and restores its result 
     runtime: {
       sendMessage: async (request) => {
         calls.push({ ...request })
+        if (request.kind === 'getPromptSettings') return promptSettings({ triage: 'Sort by urgency.' })
         if (request.kind === 'startSession') {
           sessions = history(complete('## Triage ready', 'triage'))
           return { kind: request.kind, sessionId: 'triage' }
@@ -341,7 +349,9 @@ test('Triage starts once from an empty filtered PR list and restores its result 
   await delay(5)
   assert.equal(win.document.querySelectorAll('.hermes-pr-triage').length, 1)
   assert.equal(panels.at(-1).querySelector('article h2').textContent, 'Triage ready')
-  assert.equal(calls.filter(({ kind }) => kind === 'startSession').length, 1)
+  const starts = calls.filter(({ kind }) => kind === 'startSession')
+  assert.equal(starts.length, 1)
+  assert.equal(starts[0].input, `Sort by urgency.\n\n${triage}`)
   assert.ok(calls.filter(({ kind }) => kind === 'listSessions').some(({ seedUrl }) => seedUrl === triage))
 })
 
@@ -360,6 +370,7 @@ test('The triage toolbar applies a choice to both the first run and a rerun', as
       sendMessage: async (request) => {
         if (request.kind === 'listModels') return { kind: request.kind, models: ++discovery === 1 ? [] : ['picked'] }
         if (request.kind === 'listSessions') return history()
+        if (request.kind === 'getPromptSettings') return promptSettings()
         starts.push(request)
         return { kind: request.kind, sessionId: `triage-${starts.length}` }
       },
@@ -388,7 +399,10 @@ test('The triage toolbar applies a choice to both the first run and a rerun', as
     click(split.querySelector('.review'))
     await delay(0)
     assert.equal(starts.at(-1).kind, 'startSession')
-    assert.equal(starts.at(-1).preset, 'triage')
+    assert.equal(
+      starts.at(-1).input,
+      'Triage all open PRs in the repository linked below.\n\nhttps://github.com/automattic/harper/pulls',
+    )
     assert.deepEqual({ ...starts.at(-1).choice }, { model: 'picked', effort: 'high', speed })
   }
   assert.equal(starts.length, 2)
@@ -413,6 +427,7 @@ test('The controls require deliberate clicks, poll to completion, and open the s
     runtime: {
       sendMessage: async (request) => {
         requests.push({ ...request })
+        if (request.kind === 'getPromptSettings') return promptSettings({ review: '  \n ' })
         if (request.kind === 'startSession') {
           started = true
           return { kind: request.kind, sessionId: 'review' }
@@ -438,7 +453,10 @@ test('The controls require deliberate clicks, poll to completion, and open the s
   trustedClick(submit)
   await delay(5)
   assert.match(panel.textContent, /Hermes is working/)
-  assert.equal(requests.filter(({ kind }) => kind === 'startSession').length, 1)
+  const starts = requests.filter(({ kind }) => kind === 'startSession')
+  assert.equal(starts.length, 1)
+  assert.equal(starts[0].input, `Review this PR for simplicity and verifiability.\n\n${pr}`)
+  assert.equal(requests.filter(({ kind }) => kind === 'getPromptSettings').length, 1)
   finished = true
   poll()
   await delay(5)
@@ -486,6 +504,7 @@ test('The Checks tab adds a diagnosis with the same session messages and keeps t
       sendMessage: async (request) => {
         requests.push({ ...request })
         if (request.kind === 'openSession') return { kind: request.kind }
+        if (request.kind === 'getPromptSettings') return promptSettings({ diagnosis: 'Check the build logs.' })
         if (request.kind === 'startSession') {
           return new Promise((resolve) => {
             finish = () => {
@@ -503,14 +522,14 @@ test('The Checks tab adds a diagnosis with the same session messages and keeps t
   const panel = panels[0]
   const button = panel.querySelector('.diagnose')
   button.click()
-  assert.deepEqual(requests, [{ kind: 'listSessions', seedUrl: seed }])
+  assert.deepEqual(requests, [{ kind: 'listSessions', seedUrl: pr }])
   click(button)
   click(button)
   await delay(0)
   assert.ok(button.disabled)
   assert.equal(panel.querySelector('article').textContent.trim(), 'Saved review')
   assert.equal(requests.filter(({ kind }) => kind === 'startSession').length, 1)
-  assert.equal(requests.at(-1).preset, 'diagnosis')
+  assert.equal(requests.at(-1).input, `Check the build logs.\n\n${pr}`)
   finish()
   await delay(0)
   assert.ok(!button.disabled)
@@ -532,6 +551,7 @@ test('The review picker offers model, effort and speed for a single review', asy
       sendMessage: async (request) => {
         requests.push(request)
         if (request.kind === 'listModels') return { kind: request.kind, models: ['hermes-large', 'hermes-mini'] }
+        if (request.kind === 'getPromptSettings') return promptSettings({ review: '  Check tests.\nKeep this line.' })
         return request.kind === 'listSessions' ? history() : { kind: request.kind, sessionId: 'review' }
       },
     },
@@ -564,8 +584,8 @@ test('The review picker offers model, effort and speed for a single review', asy
   trustedClick(submit)
   await delay(5)
   const last = requests.find(({ kind }) => kind === 'startSession')
-  assert.equal(last.preset, 'review')
-  assert.equal(last.seedUrl, seed)
+  assert.equal(last.input, `  Check tests.\nKeep this line.\n\n${pr}`)
+  assert.equal(last.seedUrl, pr)
   assert.deepEqual({ ...last.choice }, { model: 'hermes-mini', effort: '', speed: 'priority' })
   assert.equal(panels[0].querySelector('.picker'), null)
   trustedClick(toggle)

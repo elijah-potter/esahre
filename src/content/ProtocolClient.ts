@@ -1,5 +1,13 @@
-import type { Kind, Preset, ReplyOf, RequestOf } from '../protocol.ts'
-import type { ReviewChoice } from '../review.ts'
+import type { Kind, Preset, PromptSettings, ReplyOf, RequestOf } from '../protocol.ts'
+import { actionsDiagnosisPrompt, defaultReviewPrompt, defaultTriagePrompt, type ReviewChoice } from '../review.ts'
+
+const defaultPrompts = { review: defaultReviewPrompt, diagnosis: actionsDiagnosisPrompt, triage: defaultTriagePrompt }
+
+function sessionInput(prompts: PromptSettings, preset: Preset, seedUrl: string) {
+  const custom = prompts[preset]
+  const prompt = custom?.trim() ? custom : defaultPrompts[preset]
+  return { seedUrl, input: `${prompt}\n\n${seedUrl}` }
+}
 
 async function send<K extends Kind>(request: RequestOf<K>): Promise<ReplyOf<K>> {
   const response = await chrome.runtime.sendMessage(request)
@@ -8,14 +16,22 @@ async function send<K extends Kind>(request: RequestOf<K>): Promise<ReplyOf<K>> 
   return response
 }
 
-export const startSession = (seedUrl: string, preset: Preset, choice?: ReviewChoice) =>
-  send({ kind: 'startSession', seedUrl, preset, choice })
+const getPromptSettings = async () => (await send({ kind: 'getPromptSettings' })).prompts
+
+export async function startSession(seedUrl: string, preset: Preset, choice?: ReviewChoice) {
+  const prompts = await getPromptSettings()
+  return send({ kind: 'startSession', ...sessionInput(prompts, preset, seedUrl), choice })
+}
 
 export const listSessions = (seedUrl: string) => send({ kind: 'listSessions', seedUrl })
 
 export const openSession = (sessionId: string) => send({ kind: 'openSession', sessionId })
 
-export const startBatch = (seedUrls: string[], choice?: ReviewChoice) => send({ kind: 'startBatch', seedUrls, choice })
+export async function startBatch(seedUrls: string[], choice?: ReviewChoice) {
+  const prompts = await getPromptSettings()
+  const items = seedUrls.map((url) => sessionInput(prompts, 'review', url))
+  return send({ kind: 'startBatch', items, choice })
+}
 
 export const getBatchStatus = async (seedUrls: string[]) => (await send({ kind: 'getBatchStatus', seedUrls })).states
 

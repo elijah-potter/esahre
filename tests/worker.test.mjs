@@ -117,11 +117,17 @@ function message(request, url = `${pr}/files`, override = {}) {
   })
 }
 
-const start = (seedUrl = seed, preset = 'review', url, choice) =>
-  message({ kind: 'startSession', seedUrl, preset, choice }, url)
+const start = (seedUrl = seed, input = 'Review fixture', url, choice) =>
+  message({ kind: 'startSession', seedUrl, input, choice }, url)
 const list = (seedUrl = seed, url) => message({ kind: 'listSessions', seedUrl }, url)
 const open = (sessionId, url) => message({ kind: 'openSession', sessionId }, url)
-const batch = (kind, seedUrls, choice) => message({ kind, seedUrls, choice }, triage)
+const batch = (kind, seedUrls, choice, prompt = 'Review fixture') =>
+  message(
+    kind === 'startBatch'
+      ? { kind, items: seedUrls.map((seedUrl) => ({ seedUrl, input: `${prompt}\n\n${seedUrl}` })), choice }
+      : { kind, seedUrls },
+    triage,
+  )
 const tick = () => onAlarm(alarms.values().next().value)
 const answer = (content) => [
   { role: 'user', content: 'Prompt' },
@@ -132,13 +138,14 @@ const completed = (id, output) => ({ status: 'completed', session_id: id, output
 test('The worker rejects malformed requests, untrusted senders and targets outside the current tab', async (t) => {
   const { requests } = await serveHermes(t)
   await reloadWorker()
-  assert.equal(await message({ kind: 'startSession', seedUrl: seed, preset: 'custom' }), null)
-  assert.equal(await message({ kind: 'startSession', seedUrl: 123, preset: 'review' }), null)
+  assert.equal(await message({ kind: 'startSession', seedUrl: seed, input: '  ' }), null)
+  assert.equal(await message({ kind: 'startSession', seedUrl: 123, input: 'Review' }), null)
+  assert.equal(await message({ kind: 'startBatch', items: [{ seedUrl: pr, input: 123 }] }, triage), null)
   assert.equal(await message({ kind: 'listSessions', seedUrl: seed }, pr, { frameId: 2 }), null)
   assert.equal(await message({ kind: 'listSessions', seedUrl: seed }, pr, { id: 'untrusted' }), null)
-  assert.equal(await start(seed, 'review', `${pr}7`), null)
-  assert.equal(await start(triage, 'diagnosis', triage), null)
-  assert.equal(await start(triage, 'triage', 'https://github.com/another/repo/pulls'), null)
+  assert.equal(await start(seed, 'Review', `${pr}7`), null)
+  assert.equal(await start(triage, 'Triage', pr), null)
+  assert.equal(await start(triage, 'Triage', 'https://github.com/another/repo/pulls'), null)
   assert.deepEqual(requests, [])
 })
 
@@ -221,20 +228,26 @@ test('Review and diagnosis use the same lifecycle and preserve both sessions', a
     return json(res, completed(attempts[i].body.session_id, `Result ${i + 1}`))
   })
   await reloadWorker()
-  config.prompt = 'Custom review prompt'
+  config.prompt = 'Do not use the saved prompt'
   config.effort = 'low'
-  const { sessionId: review } = await start(seed, 'review', pr, { model: 'picked', effort: 'high', speed: 'priority' })
-  const { sessionId: diagnosis } = await start(seed, 'diagnosis', `${pr}/checks`)
+  const reviewInput = `  Check accuracy.\n\n${pr}`
+  const diagnosisInput = `Check the build.\n\n${pr}`
+  const { sessionId: review } = await start(seed, reviewInput, pr, {
+    model: 'picked',
+    effort: 'high',
+    speed: 'priority',
+  })
+  const { sessionId: diagnosis } = await start(seed, diagnosisInput, `${pr}/checks`)
   assert.notEqual(review, diagnosis)
   assert.deepEqual(posts[0].body, {
     session_id: review,
-    input: `Custom review prompt\n\n${pr}`,
+    input: reviewInput,
     model: 'picked',
     model_options: { reasoning: { effort: 'high' }, service_tier: 'priority' },
   })
   assert.deepEqual(posts[1].body, {
     session_id: diagnosis,
-    input: `Diagnose the GH Actions run on the PR linked below. If a problem is discovered, offer to fix it. Describe your plan for doing so.\n\n${pr}`,
+    input: diagnosisInput,
     model_options: { reasoning: { effort: 'low' } },
   })
   assert.ok([...sessions.values()].every(({ archived }) => archived))
@@ -251,13 +264,26 @@ test('Review and diagnosis use the same lifecycle and preserve both sessions', a
   assert.deepEqual(store, { [review]: { seedUrl: seed, runId: null }, [diagnosis]: { seedUrl: seed, runId: null } })
 })
 
-test('Triage uses the saved prompt and matches filtered PR lists', async (t) => {
+test('Prompt settings return only task prompts to a trusted sender', async () => {
+  config.prompt = 'Review'
+  config.diagnosisPrompt = 'Diagnose'
+  config.triagePrompt = 'Triage'
+  await reloadWorker()
+  const request = { kind: 'getPromptSettings' }
+  assert.deepEqual(await message(request), {
+    kind: request.kind,
+    prompts: { review: 'Review', diagnosis: 'Diagnose', triage: 'Triage' },
+  })
+  assert.equal(await message(request, pr, { frameId: 2 }), null)
+})
+
+test('Triage forwards its input and matches filtered PR lists', async (t) => {
   const { posts } = await serveHermes(t, (_req, res) => json(res, { run_id: 'triage-run', status: 'running' }))
   await reloadWorker()
-  config.triagePrompt = 'Sort by urgency.'
   const url = `${triage}?q=is%3Aclosed&page=2`
-  const { sessionId } = await start(triage, 'triage', url)
-  assert.equal(posts[0].body.input, `Sort by urgency.\n\n${triage}`)
+  const input = `Sort by urgency.\n\n${triage}`
+  const { sessionId } = await start(triage, input, url)
+  assert.equal(posts[0].body.input, input)
   assert.deepEqual(
     (await list(triage, url)).sessions.map(({ id }) => id),
     [sessionId],
@@ -284,9 +310,8 @@ test('A batch can review a PR again and each queued request retains its original
     return json(res, running ? { status: 'running' } : completed(attempts[0].body.session_id, 'Ready'))
   })
   await reloadWorker()
-  config.prompt = 'Check tests.'
   const choice = { model: 'original', effort: 'low', speed: 'priority' }
-  assert.equal((await batch('startBatch', [pr], choice)).queued, 1)
+  assert.equal((await batch('startBatch', [pr], choice, 'Check tests.')).queued, 1)
   assert.equal((await list()).sessions[0].phase, 'queued')
   assert.equal(posts.length, 0)
   config = { ...config, prompt: 'Changed prompt', model: 'changed', effort: 'high', speed: 'normal' }
@@ -355,6 +380,19 @@ test('Legacy queued and uncertain submissions never start from status checks or 
   assert.match((await list(queued, queued)).sessions[0].message, /did not start/)
   assert.equal(alarms.size, 0)
   assert.deepEqual(requests, [])
+})
+
+test('An old batch item without finished input does not start a run', async (t) => {
+  const { requests } = await serveHermes(t)
+  await reloadWorker()
+  store['pending:old-batch'] = { scope: config.scope, url: pr, queued: true, options: { prompt: 'Old prompt' } }
+  alarms.set('session:old-batch', { name: 'session:old-batch' })
+  await tick()
+  const [view] = (await list()).sessions
+  assert.equal(view.phase, 'failed')
+  assert.match(view.message, /did not start/)
+  assert.deepEqual(requests, [])
+  assert.equal(alarms.size, 0)
 })
 
 test('A batch alarm submits each selected PR at most once, even if Hermes does not respond', async (t) => {

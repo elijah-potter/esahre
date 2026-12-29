@@ -1,4 +1,4 @@
-import { reviewRequest, type Settings } from '../review.ts'
+import { runRequest, type Settings } from '../review.ts'
 
 /** Only the final answer, not tool calls or reasoning, may leave the worker. */
 export type Progress =
@@ -75,11 +75,11 @@ export async function listModels(config: Settings): Promise<string[]> {
 }
 
 /** A retry after a lost response must use the same admission key. */
-export async function startRun(config: Settings, url: string, key: string, sessionId?: string): Promise<string> {
+export async function startRun(config: Settings, input: string, key: string, sessionId?: string): Promise<string> {
   const result = await request(config, '/v1/runs', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
-    body: JSON.stringify({ ...reviewRequest(url, config), ...(sessionId && { session_id: sessionId }) }),
+    body: JSON.stringify({ ...runRequest(input, config), ...(sessionId && { session_id: sessionId }) }),
   })
   if (typeof result.run_id !== 'string' || !result.run_id) throw new Error('Missing Hermes run ID.')
   return result.run_id

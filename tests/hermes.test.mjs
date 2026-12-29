@@ -36,7 +36,8 @@ test('Runs use bearer auth and an idempotency key, then poll by run ID and retur
       ),
     )
   })
-  const run = await client.startRun(config, pr, 'unique-key')
+  const input = `Review the tests.\n\n${pr}`
+  const run = await client.startRun(config, input, 'unique-key')
   assert.equal(run, 'run_1')
   assert.deepEqual(await client.readRun(config, run), { phase: 'complete', session: 's2', text: 'test result' })
   assert.deepEqual(
@@ -49,7 +50,7 @@ test('Runs use bearer auth and an idempotency key, then poll by run ID and retur
   assert.equal(calls[0].key, 'unique-key')
   assert.ok(calls.every((c) => c.auth === 'Bearer test-only'))
   assert.deepEqual(JSON.parse(calls[0].body), {
-    input: `Review this PR for simplicity and verifiability.\n\n${pr}`,
+    input,
     model: 'm',
     model_options: { reasoning: { effort: 'low' } },
   })
@@ -64,10 +65,9 @@ test('Triage sends its instructions and repository list link through the same ru
     calls.push([req.method, req.url, JSON.parse(body).input])
     res.end(JSON.stringify({ run_id: 'triage' }))
   })
-  assert.equal(await client.startRun(config, url, 'triage-key'), 'triage')
-  assert.deepEqual(calls, [
-    ['POST', '/p/work/v1/runs', `Triage all open PRs in the repository linked below.\n\n${url}`],
-  ])
+  const input = `Triage all open PRs in the repository linked below.\n\n${url}`
+  assert.equal(await client.startRun(config, input, 'triage-key'), 'triage')
+  assert.deepEqual(calls, [['POST', '/p/work/v1/runs', input]])
 })
 
 test('Status checks distinguish pending approvals, terminal failures, and incomplete results', async (t) => {

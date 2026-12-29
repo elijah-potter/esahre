@@ -32,19 +32,18 @@ export interface Settings {
   speed?: string
   prompt?: string
   triagePrompt?: string
+  diagnosisPrompt?: string
 }
 
 export const defaultReviewPrompt = 'Review this PR for simplicity and verifiability.'
 export const defaultTriagePrompt = 'Triage all open PRs in the repository linked below.'
 export const actionsDiagnosisPrompt =
   'Diagnose the GH Actions run on the PR linked below. If a problem is discovered, offer to fix it. Describe your plan for doing so.'
-export const defaultPromptFor = (url: string) => (prListUrl(url) ? defaultTriagePrompt : defaultReviewPrompt)
 const customPrompt = (prompt?: string) => (prompt?.trim() ? prompt : '')
-export type ReviewOptions = Pick<Settings, 'model' | 'effort' | 'speed' | 'prompt'>
 
-export function reviewRequest(url: string, { model, effort, speed, prompt }: ReviewOptions) {
+export function runRequest(input: string, { model, effort, speed }: ReviewChoice) {
   return {
-    input: `${customPrompt(prompt) || defaultPromptFor(url)}\n\n${url}`,
+    input,
     ...(model && { model }),
     ...((effort || speed) && {
       model_options: {
@@ -102,6 +101,7 @@ export function settings(fields: Settings): Settings {
   if (!Object.hasOwn(speeds, speed)) throw new Error('Select a supported model speed.')
   const prompt = customPrompt(fields.prompt)
   const triagePrompt = customPrompt(fields.triagePrompt)
+  const diagnosisPrompt = customPrompt(fields.diagnosisPrompt)
   return {
     api,
     web,
@@ -111,6 +111,7 @@ export function settings(fields: Settings): Settings {
     ...(speed && { speed }),
     ...(prompt && { prompt }),
     ...(triagePrompt && { triagePrompt }),
+    ...(diagnosisPrompt && { diagnosisPrompt }),
   }
 }
 
