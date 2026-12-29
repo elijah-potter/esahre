@@ -4,5 +4,11 @@
   "files": { "includes": ["**", "!!public", "!!package-lock.json"] },
   "formatter": { "indentStyle": "space", "lineWidth": 120 },
   "javascript": { "formatter": { "quoteStyle": "single", "semicolons": "asNeeded" } },
-  "html": { "experimentalFullSupportEnabled": true, "formatter": { "enabled": true, "indentScriptAndStyle": true } }
+  "html": { "experimentalFullSupportEnabled": true, "formatter": { "enabled": true, "indentScriptAndStyle": true } },
+  "overrides": [
+    {
+      "includes": ["src/background/index.ts"],
+      "linter": { "rules": { "style": { "useBlockStatements": "error", "noNestedTernary": "error" } } }
+    }
+  ]
 }

@@ -12,7 +12,7 @@ export default {
   permissions: ['storage', 'alarms'],
   host_permissions: ['https://github.com/*'],
   optional_host_permissions: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*', 'http://[::1]/*'],
-  background: { service_worker: 'src/background.ts', type: 'module' as const },
+  background: { service_worker: 'src/background/index.ts', type: 'module' as const },
   // GitHub can navigate to a PR without a full page load.
   content_scripts: [
     {

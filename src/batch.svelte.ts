@@ -2,17 +2,10 @@ import { mount, unmount } from 'svelte'
 import { SvelteMap } from 'svelte/reactivity'
 import BatchRow from './BatchRow.svelte'
 import BatchToolbar from './BatchToolbar.svelte'
+import { getBatchStatus, listSessions, startBatch } from './ProtocolClient.ts'
 import { mountPanel, shadow } from './panel.ts'
-import {
-  type BatchReply,
-  batchLimit,
-  canQueue,
-  type ListState,
-  prListRepo,
-  prUrl,
-  type ReviewChoice,
-  type View,
-} from './review.ts'
+import { isBusy, type ListState, type SessionView } from './protocol.ts'
+import { batchLimit, prListRepo, prUrl, type ReviewChoice } from './review.ts'
 
 const titleLinks = 'a[data-testid="listitem-title-link"], .js-issue-row a[id$="_link"]'
 
@@ -36,7 +29,7 @@ function mountList(repo: string, anchor: Element) {
   const isCurrent = () => host.isConnected && prListRepo(location.href) === repo
   let panel: ReturnType<typeof mountPanel> | undefined
 
-  function showTriage(initial: View) {
+  function showTriage(initial?: SessionView[]) {
     const next = mountPanel(target, true, initial)
     next.host.classList.add('hermes-pr-triage')
     next.host.tabIndex = -1
@@ -46,13 +39,13 @@ function mountList(repo: string, anchor: Element) {
   }
 
   async function restoreTriage() {
-    const view = (await chrome.runtime.sendMessage({ action: 'status', triage: target })) as View | undefined
-    if (isCurrent() && !panel && view?.phase && view.phase !== 'idle') showTriage(view)
+    const { sessions, legacyActive } = await listSessions(target)
+    if (isCurrent() && !panel && (sessions.length || legacyActive)) showTriage(legacyActive ? undefined : sessions)
   }
 
   function startTriage(choice: ReviewChoice) {
     if (!isCurrent()) return
-    const current = panel ?? showTriage({ phase: 'idle' })
+    const current = panel ?? showTriage([])
     current.start(choice)
     current.host.focus()
   }
@@ -65,7 +58,7 @@ function mountList(repo: string, anchor: Element) {
     )
     const row = $state({ state: 'idle' as ListState, checked: false })
     function onselect(checked: boolean) {
-      row.checked = checked && canQueue(row.state)
+      row.checked = checked && !isBusy(row.state)
       controls.message = ''
     }
     const component = mount(BatchRow, { target: root, props: { pr, row, onselect } })
@@ -82,12 +75,12 @@ function mountList(repo: string, anchor: Element) {
     }
   }
 
-  function apply(reply: BatchReply) {
-    for (const [pr, state] of Object.entries(reply.states)) {
+  function apply(states: Record<string, ListState>) {
+    for (const [pr, state] of Object.entries(states)) {
       const row = rows.get(pr)?.row
       if (!row) continue
       row.state = state
-      if (row.checked && !canQueue(state)) {
+      if (row.checked && isBusy(state)) {
         row.checked = false
         controls.message = ''
       }
@@ -101,12 +94,9 @@ function mountList(repo: string, anchor: Element) {
     try {
       const prs = [...rows.keys()]
       for (let i = 0; i < prs.length; i += batchLimit) {
-        const reply = (await chrome.runtime.sendMessage({
-          action: 'batch-status',
-          prs: prs.slice(i, i + batchLimit),
-        })) as BatchReply
+        const states = await getBatchStatus(prs.slice(i, i + batchLimit))
         if (!isCurrent() || started !== revision || controls.busy) return
-        apply(reply)
+        apply(states)
       }
     } finally {
       reading = false
@@ -121,14 +111,14 @@ function mountList(repo: string, anchor: Element) {
     controls.busy = true
     revision++
     try {
-      const reply = (await chrome.runtime.sendMessage({ action: 'batch-start', prs, choice })) as BatchReply
+      const { queued, failed } = await startBatch(prs, choice)
       if (!isCurrent()) return
-      apply(reply)
-      controls.message =
-        reply.message ??
-        (reply.queued ? `${reply.queued} queued. Results appear on each PR.` : 'No new reviews were needed.')
-    } catch {
-      controls.message = 'Could not queue reviews. Refresh the page and retry.'
+      const requested = new Set(prs)
+      for (const { pr, row } of rows.values()) if (requested.has(pr)) row.checked = false
+      const result = queued ? `${queued} queued. Results appear on each PR.` : 'No new reviews were queued.'
+      controls.message = failed ? `${result} ${failed} could not be queued.` : result
+    } catch (error) {
+      if (isCurrent()) controls.message = error instanceof Error ? error.message : 'Could not queue reviews.'
     } finally {
       controls.busy = false
       poll()

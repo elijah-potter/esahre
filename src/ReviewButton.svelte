@@ -1,6 +1,7 @@
 <script lang="ts">
   import Sparkles from '@lucide/svelte/icons/sparkles'
-  import { efforts, type ModelsReply, type ReviewChoice, speeds } from './review.ts'
+  import { listModels } from './ProtocolClient.ts'
+  import { efforts, type ReviewChoice, speeds } from './review.ts'
 
   const defaults = { model: '', effort: '', speed: '' }
 
@@ -44,8 +45,7 @@
     if (loading || models.length) return
     loading = true
     try {
-      const reply = (await chrome.runtime.sendMessage({ action: 'models' })) as ModelsReply | undefined
-      models = reply?.models ?? []
+      models = await listModels()
     } catch {
       models = []
     } finally {

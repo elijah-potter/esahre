@@ -6,6 +6,9 @@ import { JSDOM } from 'jsdom'
 import { bundle } from '../vite.config.ts'
 
 const pr = 'https://github.com/Automattic/harper/pull/5331'
+const seed = pr.toLowerCase()
+const history = (...sessions) => ({ kind: 'listSessions', sessions })
+const complete = (text, id = 'saved') => ({ id, phase: 'complete', text })
 
 // jsdom uses no live accounts and does not execute any page scripts.
 async function page(t, html, url) {
@@ -52,10 +55,7 @@ test('GitHub navigation mounts one control and drops a late result for a differe
   const calls = []
   const roots = capturePanels(win)
   win.chrome = {
-    runtime: {
-      sendMessage: (req) =>
-        req.kind === 'diagnosis' ? { phase: 'idle' } : new Promise((resolve) => calls.push({ ...req, resolve })),
-    },
+    runtime: { sendMessage: (req) => new Promise((resolve) => calls.push({ ...req, resolve })) },
   }
   win.eval(await bundle('src/content.ts'))
   assert.equal(calls.length, 0)
@@ -68,15 +68,18 @@ test('GitHub navigation mounts one control and drops a late result for a differe
   await visit(pr)
   await visit(`${pr}/files`)
   assert.equal(calls.length, 1)
-  assert.equal(calls[0].action, 'status')
-  assert.equal(calls[0].pr, pr)
+  assert.equal(calls[0].kind, 'listSessions')
+  assert.equal(calls[0].seedUrl, seed)
   await visit(`${pr}1`)
   assert.equal(calls.length, 2)
-  calls[0].resolve({ phase: 'complete', text: 'wrong PR' })
-  calls[1].resolve({
-    phase: 'complete',
-    text: '**Good**\n\n`code` [unsafe](javascript:alert) ![tracker](https://example.org/a.png) <script>alert()</script>',
-  })
+  calls[0].resolve(history(complete('wrong PR')))
+  calls[1].resolve(
+    history(
+      complete(
+        '**Good**\n\n`code` [unsafe](javascript:alert) ![tracker](https://example.org/a.png) <script>alert()</script>',
+      ),
+    ),
+  )
   await delay(30)
   const box = roots.at(-1)
   assert.equal(box.querySelector('strong')?.textContent, 'Good')
@@ -87,15 +90,14 @@ test('GitHub navigation mounts one control and drops a late result for a differe
   assert.equal(box.host.isConnected, false)
   await visit(`${pr}/commits`)
   assert.deepEqual(
-    calls.map((call) => call.action),
-    ['status', 'status', 'status'],
+    calls.map((call) => call.kind),
+    ['listSessions', 'listSessions', 'listSessions'],
   )
-  calls.at(-1).resolve({ phase: 'complete', text: 'Prior answer', savedAt: Date.now() })
+  calls.at(-1).resolve(history(complete('Prior answer')))
   await delay(15)
   const restored = roots.at(-1)
   assert.equal(restored.querySelector('article').textContent.trim(), 'Prior answer')
   assert.equal(restored.querySelector('.open').hidden, false)
-  assert.match(restored.querySelector('[role=status]').textContent, /saved/i)
 })
 
 test('The same panel moves between the conversation column and the header fallback', async (t) => {
@@ -116,9 +118,8 @@ test('The same panel moves between the conversation column and the header fallba
   win.chrome = {
     runtime: {
       sendMessage: async (request) => {
-        if (request.kind === 'diagnosis') return { phase: 'idle' }
         calls.push({ ...request })
-        return { phase: 'complete', text: 'Saved review' }
+        return history(complete('Saved review'))
       },
     },
   }
@@ -152,7 +153,7 @@ test('The same panel moves between the conversation column and the header fallba
   await delay(15)
   assert.equal(header.nextElementSibling, panel)
   assert.equal(document.querySelectorAll('aside[aria-label="Hermes review"]').length, 1)
-  assert.deepEqual(calls, [{ action: 'status', pr }])
+  assert.deepEqual(calls, [{ kind: 'listSessions', seedUrl: seed }])
 })
 
 test('Remote options request only the API host, restrict storage, and never copy the key to another address', async (t) => {
@@ -243,7 +244,7 @@ test('A Markdown fence around an entire review does not hide formatted text or c
   const win = await page(t, '<main><h1>Title</h1></main>', pr)
   const panels = capturePanels(win)
   const text = '```markdown\n## Summary\n\nUse `const`.\n```'
-  win.chrome = { runtime: { sendMessage: async () => ({ phase: 'complete', text }) } }
+  win.chrome = { runtime: { sendMessage: async () => history(complete(text)) } }
   win.eval(await bundle('src/content.ts'))
   await delay(5)
   const result = panels[0].querySelector('article')
@@ -251,7 +252,7 @@ test('A Markdown fence around an entire review does not hide formatted text or c
   assert.equal(result.querySelector('code').textContent, 'const')
 })
 
-test('The PR list queues only selected reviews and disables saved and queued rows', async (t) => {
+test('The PR list can queue completed rows and disables rows with queued work', async (t) => {
   const states = { [pr]: 'idle', [`${pr}1`]: 'complete' }
   const links = Object.keys(states).map(
     (url) => `<li><a data-testid="listitem-title-link" href="${url}">Title</a></li>`,
@@ -262,13 +263,13 @@ test('The PR list queues only selected reviews and disables saved and queued row
   const starts = []
   win.chrome = {
     runtime: {
-      sendMessage: async ({ action, prs }) => {
-        if (action === 'batch-start') {
-          starts.push([...prs])
-          states[pr] = 'queued'
-          return { states, queued: 1 }
+      sendMessage: async ({ kind, seedUrls }) => {
+        if (kind === 'startBatch') {
+          starts.push([...seedUrls])
+          states[`${pr}1`] = 'queued'
+          return { kind, queued: 1, failed: 0 }
         }
-        return { states }
+        return kind === 'listSessions' ? history() : { kind, states }
       },
     },
   }
@@ -276,16 +277,17 @@ test('The PR list queues only selected reviews and disables saved and queued row
   await delay(5)
   const [controls, first, saved] = panels
   const element = controls.querySelector('button')
-  assert.ok(element.disabled && saved.querySelector('input').disabled)
-  first.querySelector('input').click()
+  assert.ok(element.disabled && !saved.querySelector('input').disabled)
+  saved.querySelector('input').click()
   await delay(0)
   assert.ok(!element.disabled)
   element.click()
   assert.deepEqual(starts, [])
   trustedClick(element)
   await delay(0)
-  assert.deepEqual(starts, [[pr]])
-  assert.ok(element.disabled && first.querySelector('input').disabled)
+  assert.deepEqual(starts, [[`${pr}1`]])
+  assert.ok(element.disabled && saved.querySelector('input').disabled)
+  assert.ok(!first.querySelector('input').disabled)
   assert.match(controls.querySelector('[role=status]').textContent, /1 queued/)
 })
 
@@ -300,13 +302,16 @@ test('Triage starts once from an empty filtered PR list and restores its result 
   const trustedClick = captureTrustedClick(win)
   const calls = []
   const triage = 'https://github.com/automattic/harper/pulls'
-  let view = { phase: 'idle' }
+  let sessions = history()
   win.chrome = {
     runtime: {
       sendMessage: async (request) => {
         calls.push({ ...request })
-        if (request.action === 'review') view = { phase: 'complete', text: '## Triage ready' }
-        return view
+        if (request.kind === 'startSession') {
+          sessions = history(complete('## Triage ready', 'triage'))
+          return { kind: request.kind, sessionId: 'triage' }
+        }
+        return sessions
       },
     },
   }
@@ -317,7 +322,7 @@ test('Triage starts once from an empty filtered PR list and restores its result 
   assert.ok(review.disabled)
   assert.equal(panels[0].querySelector('.diagnose'), null)
   element.click()
-  assert.deepEqual(calls, [{ action: 'status', triage }])
+  assert.deepEqual(calls, [{ kind: 'listSessions', seedUrl: triage }])
   assert.equal(win.document.querySelector('.hermes-pr-triage'), null)
   trustedClick(element)
   trustedClick(element)
@@ -335,11 +340,8 @@ test('Triage starts once from an empty filtered PR list and restores its result 
   await delay(5)
   assert.equal(win.document.querySelectorAll('.hermes-pr-triage').length, 1)
   assert.equal(panels.at(-1).querySelector('article h2').textContent, 'Triage ready')
-  assert.deepEqual(calls, [
-    { action: 'status', triage },
-    { action: 'review', triage },
-    { action: 'status', triage },
-  ])
+  assert.equal(calls.filter(({ kind }) => kind === 'startSession').length, 1)
+  assert.ok(calls.filter(({ kind }) => kind === 'listSessions').some(({ seedUrl }) => seedUrl === triage))
 })
 
 test('The triage toolbar applies a choice to both the first run and a rerun', async (t) => {
@@ -355,10 +357,10 @@ test('The triage toolbar applies a choice to both the first run and a rerun', as
   win.chrome = {
     runtime: {
       sendMessage: async (request) => {
-        if (request.action === 'models') return { models: ++discovery === 1 ? [] : ['picked'] }
-        if (request.action === 'status') return { phase: 'idle' }
+        if (request.kind === 'listModels') return { kind: request.kind, models: ++discovery === 1 ? [] : ['picked'] }
+        if (request.kind === 'listSessions') return history()
         starts.push(request)
-        return { phase: 'complete', text: 'Triage ready' }
+        return { kind: request.kind, sessionId: `triage-${starts.length}` }
       },
     },
   }
@@ -370,10 +372,7 @@ test('The triage toolbar applies a choice to both the first run and a rerun', as
   await delay(0)
   assert.match(split.querySelector('[role=status]').textContent, /No models available/)
   click(arrow)
-  for (const [action, speed] of [
-    ['review', 'priority'],
-    ['again', 'normal'],
-  ]) {
+  for (const speed of ['priority', 'normal']) {
     click(arrow)
     await delay(0)
     const [model, effort, tier] = split.querySelectorAll('select')
@@ -387,39 +386,22 @@ test('The triage toolbar applies a choice to both the first run and a rerun', as
     }
     click(split.querySelector('.review'))
     await delay(0)
-    assert.equal(starts.at(-1).action, action)
+    assert.equal(starts.at(-1).kind, 'startSession')
+    assert.equal(starts.at(-1).preset, 'triage')
     assert.deepEqual({ ...starts.at(-1).choice }, { model: 'picked', effort: 'high', speed })
   }
   assert.equal(starts.length, 2)
   assert.equal(discovery, 2)
 })
 
-test('Retry reconnects an interrupted request but a terminal failure offers a new review', async (t) => {
-  const win = await page(t, '<main><h1>Title</h1></main>', pr)
-  const panels = capturePanels(win)
-  const trustedClick = captureTrustedClick(win)
-  const views = [
-    { phase: 'retry', message: 'Interrupted' },
-    { phase: 'failed', message: 'Expired' },
-  ]
-  win.chrome = {
-    runtime: { sendMessage: async ({ kind }) => (kind === 'diagnosis' ? { phase: 'idle' } : views.shift()) },
-  }
-  win.eval(await bundle('src/content.ts'))
-  await delay(5)
-  const element = panels[0].querySelector('.review')
-  assert.equal(element.textContent.trim(), 'Retry')
-  trustedClick(element)
-  await delay(5)
-  assert.equal(element.textContent.trim(), 'Start new review')
-})
-
-test('The controls require deliberate clicks, poll to completion, and open without another review', async (t) => {
+test('The controls require deliberate clicks, poll to completion, and open the session', async (t) => {
   const win = await page(t, '<main><h1>Title</h1></main>', pr)
   const requests = []
   const panels = capturePanels(win)
   const trustedClick = captureTrustedClick(win)
   let poll
+  let started = false
+  let finished = false
   const realTimeout = win.setTimeout.bind(win)
   win.setTimeout = (fn, delay) => {
     if (delay !== 2500) return realTimeout(fn, delay)
@@ -428,53 +410,90 @@ test('The controls require deliberate clicks, poll to completion, and open witho
   }
   win.chrome = {
     runtime: {
-      sendMessage: async ({ action, kind }) => {
-        if (kind === 'diagnosis') return { phase: 'idle' }
-        requests.push(action)
-        if (requests.length === 1) return { phase: 'idle' }
-        if (action === 'review') return { phase: 'running', message: 'Reviewing…' }
-        return { phase: 'complete', text: 'Review test' }
+      sendMessage: async (request) => {
+        requests.push({ ...request })
+        if (request.kind === 'startSession') {
+          started = true
+          return { kind: request.kind, sessionId: 'review' }
+        }
+        if (request.kind === 'openSession') return { kind: request.kind }
+        if (!started) return history()
+        return finished
+          ? history(complete('Review test', 'review'))
+          : history({ id: 'review', phase: 'running', message: 'Hermes is working…' })
       },
     },
   }
   win.eval(await bundle('src/content.ts'))
   await delay(5)
-  const submit = panels[0].querySelector('.review')
-  const open = panels[0].querySelector('.open')
-  assert.ok(open.hidden)
+  const panel = panels[0]
+  const submit = panel.querySelector('.review')
   submit.click()
-  assert.deepEqual(requests, ['status'])
+  assert.deepEqual(
+    requests.map(({ kind }) => kind),
+    ['listSessions'],
+  )
   trustedClick(submit)
   trustedClick(submit)
   await delay(5)
-  assert.ok(submit.disabled && open.hidden)
+  assert.match(panel.textContent, /Hermes is working/)
+  assert.equal(requests.filter(({ kind }) => kind === 'startSession').length, 1)
+  finished = true
   poll()
   await delay(5)
-  assert.ok(!submit.disabled && !open.hidden)
-  trustedClick(open)
-  assert.deepEqual(requests, ['status', 'review', 'status', 'open'])
-  await delay(5)
-  assert.equal(submit.textContent.trim(), 'Review again')
-  trustedClick(submit)
-  assert.equal(requests.at(-1), 'again')
+  assert.equal(panel.querySelector('article').textContent.trim(), 'Review test')
+  trustedClick(panel.querySelector('.open'))
+  assert.deepEqual(requests.at(-1), { kind: 'openSession', sessionId: 'review' })
 })
 
-test('The Checks tab runs and displays a diagnosis without replacing the review', async (t) => {
+test('The panel shows an uncertain submission without starting another run', async (t) => {
+  const win = await page(t, '<main><h1>Title</h1></main>', pr)
+  const panels = capturePanels(win)
+  const requests = []
+  win.chrome = {
+    runtime: {
+      sendMessage: async (request) => {
+        requests.push(request.kind)
+        return history({
+          id: 'uncertain',
+          phase: 'failed',
+          message: 'Submission could not be confirmed. Check Hermes before starting a new run.',
+          canOpen: false,
+        })
+      },
+    },
+  }
+  win.eval(await bundle('src/content.ts'))
+  await delay(5)
+  const panel = panels[0]
+  assert.match(panel.textContent, /Submission could not be confirmed/)
+  assert.equal(panel.querySelector('.open'), null)
+  assert.equal(panel.querySelector('.review').disabled, false)
+  assert.deepEqual(requests, ['listSessions'])
+})
+
+test('The Checks tab adds a diagnosis with the same session messages and keeps the earlier review', async (t) => {
   const win = await page(t, '<main><h1>Title</h1></main>', `${pr}/checks`)
   const panels = capturePanels(win)
   const click = captureTrustedClick(win)
   const requests = []
+  const review = complete('Saved review', 'review')
   let finish
+  let finished = false
   win.chrome = {
     runtime: {
-      sendMessage: async ({ action, kind, pr }) => {
-        if (kind !== 'diagnosis') return { phase: 'complete', text: 'Saved review' }
-        requests.push({ action, pr })
-        if (action === 'review')
+      sendMessage: async (request) => {
+        requests.push({ ...request })
+        if (request.kind === 'openSession') return { kind: request.kind }
+        if (request.kind === 'startSession') {
           return new Promise((resolve) => {
-            finish = resolve
+            finish = () => {
+              finished = true
+              resolve({ kind: request.kind, sessionId: 'diagnosis' })
+            }
           })
-        return { phase: 'idle' }
+        }
+        return finished ? history(complete('**Test failed**', 'diagnosis'), review) : history(review)
       },
     },
   }
@@ -482,28 +501,24 @@ test('The Checks tab runs and displays a diagnosis without replacing the review'
   await delay(0)
   const panel = panels[0]
   const button = panel.querySelector('.diagnose')
-  assert.equal(button.textContent.trim(), 'Diagnose Actions')
   button.click()
-  assert.deepEqual(requests, [{ action: 'status', pr }])
+  assert.deepEqual(requests, [{ kind: 'listSessions', seedUrl: seed }])
   click(button)
   click(button)
   await delay(0)
   assert.ok(button.disabled)
-  assert.equal(panel.querySelector('[role=status][aria-label="Actions diagnosis"]').textContent, 'Diagnosing actions…')
-  assert.equal(panel.querySelector('article[aria-label="Hermes review"]').textContent.trim(), 'Saved review')
-  finish({ phase: 'complete', text: '**Test failed**' })
+  assert.equal(panel.querySelector('article').textContent.trim(), 'Saved review')
+  assert.equal(requests.filter(({ kind }) => kind === 'startSession').length, 1)
+  assert.equal(requests.at(-1).preset, 'diagnosis')
+  finish()
   await delay(0)
   assert.ok(!button.disabled)
-  assert.equal(panel.querySelector('article[aria-label="Actions diagnosis"] strong').textContent, 'Test failed')
-  click([...panel.querySelectorAll('.open')].find((element) => element.textContent.trim() === 'Open diagnosis session'))
-  await delay(0)
-  click(button)
-  assert.deepEqual(requests, [
-    { action: 'status', pr },
-    { action: 'review', pr },
-    { action: 'open', pr },
-    { action: 'again', pr },
-  ])
+  assert.deepEqual(
+    [...panel.querySelectorAll('article')].map((article) => article.textContent.trim()),
+    ['Test failed', 'Saved review'],
+  )
+  click(panel.querySelector('.open'))
+  assert.deepEqual(requests.at(-1), { kind: 'openSession', sessionId: 'diagnosis' })
 })
 
 test('The review picker offers model, effort and speed for a single review', async (t) => {
@@ -515,8 +530,8 @@ test('The review picker offers model, effort and speed for a single review', asy
     runtime: {
       sendMessage: async (request) => {
         requests.push(request)
-        if (request.action === 'models') return { models: ['hermes-large', 'hermes-mini'] }
-        return request.action === 'status' ? { phase: 'idle' } : { phase: 'complete', text: 'Ready' }
+        if (request.kind === 'listModels') return { kind: request.kind, models: ['hermes-large', 'hermes-mini'] }
+        return request.kind === 'listSessions' ? history() : { kind: request.kind, sessionId: 'review' }
       },
     },
   }
@@ -547,16 +562,16 @@ test('The review picker offers model, effort and speed for a single review', asy
   speed.dispatchEvent(new win.Event('change'))
   trustedClick(submit)
   await delay(5)
-  const last = requests.at(-1)
-  assert.equal(last.action, 'review')
-  assert.equal(last.pr, pr)
+  const last = requests.find(({ kind }) => kind === 'startSession')
+  assert.equal(last.preset, 'review')
+  assert.equal(last.seedUrl, seed)
   assert.deepEqual({ ...last.choice }, { model: 'hermes-mini', effort: '', speed: 'priority' })
   assert.equal(panels[0].querySelector('.picker'), null)
   trustedClick(toggle)
   await delay(5)
   const resetModel = panels[0].querySelector('.picker select')
   assert.equal(resetModel.value, '')
-  assert.equal(requests.filter(({ action }) => action === 'models').length, 1)
+  assert.equal(requests.filter(({ kind }) => kind === 'listModels').length, 1)
   resetModel.dispatchEvent(new win.Event('click', { bubbles: true, composed: true, cancelable: true }))
   await delay(0)
   assert.equal(toggle.getAttribute('aria-expanded'), 'true')

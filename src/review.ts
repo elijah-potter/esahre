@@ -20,10 +20,7 @@ export function prListUrl(url: string): string | null {
   return repo ? `${repo}/pulls` : null
 }
 
-export type ListState = 'idle' | 'queued' | 'submitting' | 'running' | 'complete' | 'failed'
-export type BatchReply = { states: Record<string, ListState>; queued?: number; message?: string }
-
-export const canQueue = (state: ListState) => state === 'idle' || state === 'failed' || state === 'submitting'
+export const seedUrl = (url: string) => (prUrl(url) ?? prListUrl(url))?.toLowerCase() ?? null
 
 /** Local settings. The worker never passes this object to a GitHub page. */
 export interface Settings {
@@ -143,13 +140,3 @@ export function splitOptions(tab: SourceTab, web: string, session: string) {
 }
 
 export type SavedSettings = Settings & { scope: string }
-export type Action = 'review' | 'again' | 'status' | 'open' | 'settings' | 'models'
-
-/** Public model list. Never include pricing or provider metadata. */
-export type ModelsReply = { models: string[] }
-
-/** Public view only. Never include the API key, server response metadata or tool calls. */
-export type View =
-  | { phase: 'idle' }
-  | { phase: 'running' | 'failed' | 'retry'; message: string }
-  | { phase: 'complete'; text: string; savedAt: number }

@@ -1,10 +1,10 @@
-import { reviewRequest, type Settings } from './review.ts'
+import { reviewRequest, type Settings } from '../review.ts'
 
 /** Only the final answer, not tool calls or reasoning, may leave the worker. */
 export type Progress =
   | { phase: 'running'; message: string }
   | { phase: 'complete'; session: string; text: string }
-  | { phase: 'failed'; message: string }
+  | { phase: 'failed'; message: string; expired?: true }
 
 async function request(config: Settings, path: string, init: RequestInit, expected?: 'session-exists' | 'expired-run') {
   const res = await fetch(`${config.api}${path}`, {
@@ -22,14 +22,21 @@ async function request(config: Settings, path: string, init: RequestInit, expect
     throw new Error('Add the exact origin from Settings to API_SERVER_CORS_ORIGINS and restart the Hermes API server.')
   if (res.status === 404 && expected === 'expired-run') return { status: 'expired' } as Record<string, unknown>
   if (res.status === 400 && path === '/v1/runs')
-    throw new Error('Hermes rejected the request. Check the model, thinking effort and speed in Settings.')
+    throw Object.assign(
+      new Error('Hermes rejected the request. Check the model, thinking effort and speed in Settings.'),
+      {
+        status: res.status,
+      },
+    )
   const data: unknown = await res.json().catch(() => null)
   if (!res.ok) {
     if (res.status === 409 && expected === 'session-exists' && data && typeof data === 'object' && 'error' in data) {
       const { error } = data
       if (error && typeof error === 'object' && 'code' in error && error.code === 'session_exists') return {}
     }
-    throw new Error(`Hermes returned HTTP ${res.status}. Check the API address or try again.`)
+    throw Object.assign(new Error(`Hermes returned HTTP ${res.status}. Check the API address or try again.`), {
+      status: res.status,
+    })
   }
   if (!data || typeof data !== 'object') throw new Error('Invalid response. Check the Hermes API address.')
   return data as Record<string, unknown>
@@ -100,12 +107,27 @@ export async function readRun(config: Settings, id: string): Promise<Progress> {
     case 'started':
     case 'running':
     case 'stopping':
-      return { phase: 'running', message: run.status === 'queued' ? 'Queued…' : 'Reviewing…' }
+      return { phase: 'running', message: run.status === 'queued' ? 'Queued…' : 'Hermes is working…' }
     case 'expired':
+      return { phase: 'failed', message: 'Run status expired. Check the session in Hermes.', expired: true }
+    case 'interrupted':
     case 'cancelled':
     case 'failed':
       return { phase: 'failed', message: `Run ${run.status}. Check Hermes before starting a new run.` }
     default:
-      return { phase: 'failed', message: 'Unknown run status. Check Hermes before starting a new run.' }
+      return { phase: 'failed', message: 'Unknown run status. Check this run in Hermes.' }
   }
+}
+
+export async function readSession(config: Settings, id: string): Promise<string | undefined> {
+  const { data } = await request(config, `/api/sessions/${encodeURIComponent(id)}/messages`, { method: 'GET' })
+  if (!Array.isArray(data)) throw new Error('Hermes returned no session messages. Check the server version.')
+  const messages = data.filter((message) => message && typeof message === 'object' && !message.display_kind)
+  const lastInput = messages.findLastIndex(({ role }) => role === 'user')
+  return messages
+    .slice(lastInput + 1)
+    .findLast(
+      ({ role, content, tool_calls }) =>
+        role === 'assistant' && typeof content === 'string' && content.trim() && !tool_calls?.length,
+    )?.content
 }

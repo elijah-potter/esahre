@@ -1,7 +1,7 @@
 import { mount, unmount } from 'svelte'
+import type { SessionView } from './protocol.ts'
 import ReviewPanel from './ReviewPanel.svelte'
 import styles from './review.css?inline'
-import type { View } from './review.ts'
 
 export function shadow(host: HTMLElement, css = styles) {
   const root = host.attachShadow({ mode: 'closed' })
@@ -11,7 +11,7 @@ export function shadow(host: HTMLElement, css = styles) {
   return root
 }
 
-export function mountPanel(target: string, triage = false, initial?: View) {
+export function mountPanel(target: string, triage = false, initial?: SessionView[]) {
   const host = document.createElement('aside')
   host.setAttribute('aria-label', triage ? 'Hermes triage' : 'Hermes review')
   const panel = mount(ReviewPanel, {

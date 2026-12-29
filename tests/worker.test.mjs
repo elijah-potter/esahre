@@ -4,82 +4,58 @@ import { createServer } from 'node:http'
 import test from 'node:test'
 
 const pr = 'https://github.com/Automattic/harper/pull/5331'
+const seed = pr.toLowerCase()
+const triage = 'https://github.com/automattic/harper/pulls'
 const sender = {
   id: 'extension',
   frameId: 0,
   origin: 'https://github.com',
   documentLifecycle: 'active',
-  url: `${pr}/files`,
   tab: { id: 9, pinned: false, windowId: 5 },
 }
 let currentTab
-const store = {}
-const memory = {}
-const opened = []
 let handler
 let onAlarm
-const alarms = new Map()
 let config
-function area(data) {
-  return {
-    get: async (key) => {
-      const keys = Array.isArray(key) ? key : [key]
-      return structuredClone(key == null ? data : Object.fromEntries(keys.map((k) => [k, data[k]])))
-    },
-    set: async (obj) => {
-      Object.assign(data, structuredClone(obj))
-    },
-    clear: async () => {
-      for (const key of Object.keys(data)) delete data[key]
-    },
-  }
-}
-const local = area(store)
+const store = {}
+const opened = []
+const alarms = new Map()
+
 globalThis.chrome = {
   runtime: {
     id: 'extension',
-    onMessage: {
-      addListener: (fn) => {
-        handler = fn
-      },
-    },
+    onMessage: { addListener: (fn) => (handler = fn) },
     openOptionsPage: async () => {},
   },
   action: { onClicked: { addListener() {} } },
   alarms: {
-    onAlarm: {
-      addListener: (fn) => {
-        onAlarm = fn
-      },
-    },
-    create: async (name, opts) => {
-      alarms.set(name, { name, ...opts })
-    },
+    onAlarm: { addListener: (fn) => (onAlarm = fn) },
+    create: async (name, opts) => alarms.set(name, { name, ...opts }),
+    get: async (name) => alarms.get(name),
     clear: async (name) => alarms.delete(name),
   },
   storage: {
     local: {
-      ...local,
-      get: (key) => (key === 'config' ? { config: structuredClone(config) } : local.get(key)),
+      get: async (key) => {
+        const data = { ...store, config }
+        const keys = Array.isArray(key) ? key : [key]
+        return structuredClone(key == null ? data : Object.fromEntries(keys.map((k) => [k, data[k]])))
+      },
+      set: async (obj) => Object.assign(store, structuredClone(obj)),
+      remove: async (keys) => {
+        for (const key of [keys].flat()) delete store[key]
+      },
       setAccessLevel: async ({ accessLevel }) => assert.equal(accessLevel, 'TRUSTED_CONTEXTS'),
     },
-    session: area(memory),
   },
   permissions: { contains: async () => true },
-  tabs: {
-    create: async (opts) => {
-      opened.push(opts)
-      return { id: 80, splitViewId: 2 }
-    },
-    get: async () => currentTab,
-  },
+  tabs: { create: async (opts) => opened.push(opts), get: async () => currentTab },
 }
-test.beforeEach(async () => {
-  await local.clear()
-  await chrome.storage.session.clear()
+
+test.beforeEach(() => {
+  for (const key of Object.keys(store)) delete store[key]
   opened.length = 0
   alarms.clear()
-  onAlarm = undefined
   config = {
     scope: 'A',
     api: 'https://api.example',
@@ -90,459 +66,330 @@ test.beforeEach(async () => {
   }
 })
 
-async function serveHermes(t, respond) {
+const worker = (name) => import(`../src/background/index.ts?${name}`)
+const json = (res, value) => res.end(JSON.stringify(value))
+async function body(req) {
+  let data = ''
+  for await (const chunk of req) data += chunk
+  return JSON.parse(data)
+}
+
+async function serveHermes(t, respond = (_req, res) => res.writeHead(404).end()) {
   const sessions = new Map()
+  const transcripts = new Map()
+  const posts = []
+  const requests = []
   const server = createServer(async (req, res) => {
+    requests.push(`${req.method} ${req.url}`)
     if (req.method === 'POST' && req.url === '/api/sessions') {
-      let body = ''
-      for await (const chunk of req) body += chunk
-      const { id } = JSON.parse(body)
-      const existing = sessions.get(id)
-      if (existing) {
-        res.writeHead(409).end(JSON.stringify({ error: { code: 'session_exists' } }))
-      } else {
-        const session = { id, archived: false }
-        sessions.set(id, session)
-        res.writeHead(201).end(JSON.stringify({ session }))
-      }
-    } else if (req.method === 'PATCH' && req.url.startsWith('/api/sessions/')) {
-      const session = sessions.get(req.url.split('/').at(-1))
-      let body = ''
-      for await (const chunk of req) body += chunk
-      assert.deepEqual(JSON.parse(body), { archived: true })
-      session.archived = true
-      res.end(JSON.stringify({ session }))
-    } else {
-      await respond(req, res)
+      const { id } = await body(req)
+      if (sessions.has(id)) return json(res.writeHead(409), { error: { code: 'session_exists' } })
+      const session = { id, archived: false }
+      sessions.set(id, session)
+      return json(res.writeHead(201), { session })
     }
+    const [, id, suffix] = /^\/api\/sessions\/([^/]+)(\/messages)?$/.exec(req.url) ?? []
+    if (req.method === 'PATCH' && id) {
+      const session = sessions.get(id)
+      assert.deepEqual(await body(req), { archived: true })
+      session.archived = true
+      return json(res, { session })
+    }
+    if (req.method === 'GET' && suffix) return json(res, { data: transcripts.get(id) ?? [] })
+    if (req.method === 'POST' && req.url === '/v1/runs') {
+      posts.push({ key: req.headers['idempotency-key'], body: await body(req) })
+    }
+    await respond(req, res, posts)
   }).listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(() => server.close())
   config.api = `http://127.0.0.1:${server.address().port}`
-  return sessions
+  return { sessions, transcripts, posts, requests }
 }
 
-function message(request, override, currentUrl) {
-  currentTab = { ...sender.tab, ...override.tab, url: currentUrl }
+function message(request, url = `${pr}/files`, override = {}) {
+  currentTab = { ...sender.tab, ...override.tab, url }
   return new Promise((resolve) => {
-    const keep = handler(request, { ...sender, ...override }, (reply) => resolve(reply ?? null))
-    if (!keep) resolve(null)
+    if (!handler(request, { ...sender, ...override }, (reply) => resolve(reply ?? null))) resolve(null)
   })
 }
 
-const send = (action, override = {}, url = pr, currentUrl = override.url ?? sender.url) =>
-  message({ action, pr: url }, override, currentUrl)
+const start = (seedUrl = seed, preset = 'review', url, choice) =>
+  message({ kind: 'startSession', seedUrl, preset, choice }, url)
+const list = (seedUrl = seed, url) => message({ kind: 'listSessions', seedUrl }, url)
+const open = (sessionId, url) => message({ kind: 'openSession', sessionId }, url)
+const batch = (kind, seedUrls, choice) => message({ kind, seedUrls, choice }, triage)
+const tick = () => onAlarm(alarms.values().next().value)
+const answer = (content) => [
+  { role: 'user', content: 'Prompt' },
+  { role: 'assistant', content },
+]
+const completed = (id, output) => ({ status: 'completed', session_id: id, output })
 
-const batch = (action, prs) => message({ action, prs }, {}, 'https://github.com/Automattic/harper/pulls')
+test('The worker rejects malformed requests, untrusted senders and targets outside the current tab', async (t) => {
+  const { requests } = await serveHermes(t)
+  await worker('validate')
+  assert.equal(await message({ kind: 'startSession', seedUrl: seed, preset: 'custom' }), null)
+  assert.equal(await message({ kind: 'startSession', seedUrl: 123, preset: 'review' }), null)
+  assert.equal(await message({ kind: 'listSessions', seedUrl: seed }, pr, { frameId: 2 }), null)
+  assert.equal(await message({ kind: 'listSessions', seedUrl: seed }, pr, { id: 'untrusted' }), null)
+  assert.equal(await start(seed, 'review', `${pr}7`), null)
+  assert.equal(await start(triage, 'diagnosis', triage), null)
+  assert.equal(await start(triage, 'triage', 'https://github.com/another/repo/pulls'), null)
+  assert.deepEqual(requests, [])
+})
 
-test('A worker restart resumes the same review, isolates other PRs and opens the stored session', async (t) => {
-  const posts = []
-  let polls = 0
-  await serveHermes(t, (req, res) => {
-    if (req.method === 'POST') {
-      posts.push(req.headers['idempotency-key'])
-      res.end(JSON.stringify({ run_id: 'run-a', status: 'queued' }))
-    } else {
-      polls++
-      res.end(JSON.stringify({ run_id: 'run-a', session_id: 'sid-b', status: 'completed', output: 'fixture' }))
-    }
+test('A worker restart resumes an accepted run and clears its pointer only after the answer reaches the session', async (t) => {
+  let status = { status: 'waiting_for_approval' }
+  const { transcripts, posts, sessions, requests } = await serveHermes(t, (req, res) => {
+    if (req.method === 'POST') return json(res, { run_id: 'run-a' })
+    assert.equal(req.url, '/v1/runs/run-a')
+    return json(res, status)
   })
-  await import('../src/background.ts?first')
-  assert.equal(typeof handler, 'function')
-  assert.equal((await send('status')).phase, 'idle')
-  assert.equal(await send('review', {}, pr, `${pr}7`), null)
-  assert.equal(await send('review', { frameId: 2 }), null)
-  assert.equal(await send('review', { id: 'untrusted' }), null)
-  assert.equal(posts.length, 0)
-  const first = await Promise.all([send('review'), send('review')])
+  await worker('start')
+  const { sessionId: id } = await start()
+  assert.deepEqual(store, { [id]: { seedUrl: seed, runId: 'run-a' } })
+  assert.equal(sessions.get(id).archived, true)
+  assert.equal(posts[0].body.session_id, id)
+  assert.ok(alarms.get(`session:${id}`).persistAcrossSessions)
+  await worker('restore')
+  assert.match((await list()).sessions[0].message, /Waiting for approval/)
+  status = completed(id, 'Saved result')
+  assert.equal((await list()).sessions[0].text, 'Saved result')
+  assert.equal(store[id].runId, 'run-a')
+  transcripts.set(id, answer('Saved result'))
+  await tick()
+  assert.deepEqual(store[id], { seedUrl: seed, runId: null })
+  assert.equal(alarms.size, 0)
+  const runPolls = requests.filter((request) => request === 'GET /v1/runs/run-a').length
+  await worker('revisit')
+  assert.deepEqual((await list(seed, `${pr}/checks?job=123`)).sessions, [
+    { id, phase: 'complete', text: 'Saved result' },
+  ])
+  assert.deepEqual((await list(`${seed}7`, `${pr}7`)).sessions, [])
+  assert.equal(requests.filter((request) => request === 'GET /v1/runs/run-a').length, runPolls)
   assert.equal(posts.length, 1)
-  assert.equal(first[0].phase, 'running')
-  await import('../src/background.ts?reloaded')
-  const complete = await send('status')
-  assert.equal(complete.phase, 'complete')
-  assert.equal(complete.text, 'fixture')
-  assert.ok(Number.isFinite(complete.savedAt))
-  assert.ok(!('session' in complete))
-  assert.deepEqual(await send('status'), complete)
-  assert.equal(polls, 1)
-  assert.equal(posts.length, 1)
-  await send('open')
-  assert.equal(opened.length, 1)
-  assert.equal(opened[0].url, 'https://chat.example/#/sid-b')
+  assert.equal(await open(id, `${pr}7`), null)
+  assert.deepEqual(await open(id), { kind: 'openSession' })
+  assert.equal(opened[0].url, `https://chat.example/#/${id}`)
   assert.equal(opened[0].splitWithTabId, 9)
+})
+
+test('A lost admission is not replayed and a new request gets a new run', async (t) => {
+  const { posts } = await serveHermes(t, (req, res, attempts) => {
+    if (req.method !== 'POST') return json(res, { status: 'running' })
+    return attempts.length === 1 ? res.destroy() : json(res, { run_id: 'new-run' })
+  })
+  await worker('lost')
+  const { sessionId } = await start()
   assert.ok(!JSON.stringify(store).includes(config.key))
-  config.scope = 'B'
-  assert.equal((await send('status')).phase, 'idle')
-  config.scope = 'A'
-  assert.equal((await send('again')).phase, 'running')
+  assert.equal(alarms.size, 0)
+  await worker('after-lost-admission')
+  await onAlarm({ name: `session:${sessionId}` })
+  const [view] = (await list()).sessions
+  assert.equal(view.phase, 'failed')
+  assert.match(view.message, /Submission could not be confirmed/)
+  assert.equal((await batch('getBatchStatus', [pr])).states[pr], 'failed')
+  assert.equal(posts.length, 1)
+  const next = await start()
+  assert.notEqual(next.sessionId, sessionId)
+  assert.notEqual(posts[0].key, posts[1].key)
   assert.equal(posts.length, 2)
-  assert.notEqual(posts[0], posts[1])
 })
 
-test('A browser restart restores a completed review and the original session without contacting Hermes', async (t) => {
-  const requests = []
-  await serveHermes(t, (req, res) => {
-    requests.push(`${req.method} ${req.url}`)
-    res.end(
-      JSON.stringify(
-        req.method === 'POST'
-          ? { run_id: 'job' }
-          : { status: 'completed', run_id: 'job', session_id: 'chat-id', output: 'Saved result' },
-      ),
-    )
+test('A lost poll does not start another run', async (t) => {
+  let polls = 0
+  const { posts } = await serveHermes(t, (req, res) => {
+    if (req.method === 'POST') return json(res, { run_id: 'known-run' })
+    return ++polls === 1 ? res.destroy() : json(res, { status: 'running' })
   })
-  await import('../src/background.ts?save')
-  assert.equal((await send('review')).phase, 'running')
-  const review = await send('status')
-  assert.equal(review.text, 'Saved result')
-  await chrome.storage.session.clear()
-  await import('../src/background.ts?restore')
-  assert.deepEqual(await send('status', { url: `${pr}7` }, pr, `${pr}/checks?job=123`), review)
-  assert.deepEqual(await send('status', { url: `${pr.toLowerCase()}/commits` }, pr.toLowerCase()), review)
-  assert.equal((await send('status', { url: `${pr}7` }, `${pr}7`)).phase, 'idle')
-  assert.equal((await send('open')).phase, 'complete')
-  assert.equal(opened[0].url, 'https://chat.example/#/chat-id')
-  assert.deepEqual(requests, ['POST /v1/runs', 'GET /v1/runs/job'])
+  await worker('lost-poll')
+  await start()
+  assert.match((await list()).sessions[0].message, /Cannot reach Hermes/)
+  await tick()
+  assert.equal((await list()).sessions[0].phase, 'running')
+  assert.equal(posts.length, 1)
 })
 
-test('A closed PR finishes in the background and keeps its response across browser restarts', async (t) => {
-  const requests = []
-  await serveHermes(t, (req, res) => {
-    requests.push(`${req.method} ${req.url}`)
-    res.end(
-      JSON.stringify(
-        req.method === 'POST'
-          ? { run_id: 'pending' }
-          : { status: 'completed', run_id: 'pending', output: 'Finished while away', session_id: 'same-chat' },
-      ),
-    )
+test('Review and diagnosis use the same lifecycle and preserve both sessions', async (t) => {
+  const { posts, transcripts, sessions } = await serveHermes(t, (req, res, attempts) => {
+    if (req.method === 'POST') return json(res, { run_id: `run-${attempts.length}` })
+    const i = Number(req.url.at(-1)) - 1
+    return json(res, completed(attempts[i].body.session_id, `Result ${i + 1}`))
   })
-  await import('../src/background.ts?starting')
-  assert.equal((await send('review')).phase, 'running')
-  const [alarm] = alarms.values()
-  assert.ok(alarm?.persistAcrossSessions)
-  await chrome.storage.session.clear()
-  await import('../src/background.ts?no-tabs')
-  await onAlarm(alarm)
-  assert.deepEqual(requests, ['POST /v1/runs', 'GET /v1/runs/pending'])
-  assert.equal(alarms.size, 0)
-  await chrome.storage.session.clear()
-  await import('../src/background.ts?revisit')
-  await onAlarm(alarm) // A queued tick cannot run another request.
-  const restored = await send('status')
-  assert.equal(restored.text, 'Finished while away')
-  await send('open')
-  assert.equal(opened[0].url, 'https://chat.example/#/same-chat')
-  assert.equal(requests.length, 2)
+  await worker('presets')
+  config.prompt = 'Custom review prompt'
+  config.effort = 'low'
+  const { sessionId: review } = await start(seed, 'review', pr, { model: 'picked', effort: 'high', speed: 'priority' })
+  const { sessionId: diagnosis } = await start(seed, 'diagnosis', `${pr}/checks`)
+  assert.notEqual(review, diagnosis)
+  assert.deepEqual(posts[0].body, {
+    session_id: review,
+    input: `Custom review prompt\n\n${pr}`,
+    model: 'picked',
+    model_options: { reasoning: { effort: 'high' }, service_tier: 'priority' },
+  })
+  assert.deepEqual(posts[1].body, {
+    session_id: diagnosis,
+    input: `Diagnose the GH Actions run on the PR linked below. If a problem is discovered, offer to fix it. Describe your plan for doing so.\n\n${pr}`,
+    model_options: { reasoning: { effort: 'low' } },
+  })
+  assert.ok([...sessions.values()].every(({ archived }) => archived))
+  transcripts.set(review, answer('Result 1'))
+  transcripts.set(diagnosis, answer('Result 2'))
+  const views = (await list()).sessions
+  assert.deepEqual(
+    views.map(({ id, text }) => [id, text]),
+    [
+      [diagnosis, 'Result 2'],
+      [review, 'Result 1'],
+    ],
+  )
+  assert.deepEqual(store, { [review]: { seedUrl: seed, runId: null }, [diagnosis]: { seedUrl: seed, runId: null } })
 })
 
-test('A batch accepts at most 25 PRs from the current repository and queues each PR once', async () => {
-  await import('../src/background.ts?batch-limit')
+test('Triage uses the saved prompt and matches filtered PR lists', async (t) => {
+  const { posts } = await serveHermes(t, (_req, res) => json(res, { run_id: 'triage-run', status: 'running' }))
+  await worker('triage')
+  config.triagePrompt = 'Sort by urgency.'
+  const url = `${triage}?q=is%3Aclosed&page=2`
+  const { sessionId } = await start(triage, 'triage', url)
+  assert.equal(posts[0].body.input, `Sort by urgency.\n\n${triage}`)
+  assert.deepEqual(
+    (await list(triage, url)).sessions.map(({ id }) => id),
+    [sessionId],
+  )
+  assert.deepEqual((await list()).sessions, [])
+})
+
+test('Batch validates the repository and limit, then queues each seed once while it is busy', async () => {
+  await worker('batch-limit')
   const prs = Array.from({ length: 25 }, (_, i) => pr + i)
-  assert.equal(await batch('batch-start', [...prs, pr]), null)
-  assert.equal(await batch('batch-start', [pr, pr.replace('harper', 'other')]), null)
-  assert.deepEqual(await batch('batch-status', [pr]), { states: { [pr]: 'idle' } })
-  assert.equal(alarms.size, 0)
-  assert.equal((await batch('batch-start', [pr, pr.toLowerCase()])).queued, 1)
-  assert.equal((await batch('batch-start', prs)).queued, 25)
-  assert.equal((await batch('batch-start', prs)).queued, 0)
+  assert.equal(await batch('startBatch', [...prs, pr]), null)
+  assert.equal(await batch('startBatch', [pr, pr.replace('harper', 'other')]), null)
+  assert.deepEqual((await batch('getBatchStatus', [pr])).states, { [pr]: 'idle' })
+  assert.equal((await batch('startBatch', [pr, seed])).queued, 1)
+  assert.equal((await batch('startBatch', prs)).queued, 25)
+  assert.equal((await batch('startBatch', prs)).queued, 0)
   assert.equal(alarms.size, 26)
 })
 
-test('A queued review keeps its original prompt and model settings after the list closes', async (t) => {
-  const requests = []
-  const sessions = await serveHermes(t, async (req, res) => {
-    if (req.method === 'POST') {
-      let body = ''
-      for await (const chunk of req) body += chunk
-      requests.push(JSON.parse(body))
-      res.end(JSON.stringify({ run_id: 'run' }))
-    } else {
-      res.end(JSON.stringify({ status: 'completed', session_id: 'chat', output: 'Ready' }))
-    }
+test('A batch can review a PR again and each queued request retains its original options after restart', async (t) => {
+  let running = true
+  const { posts, transcripts } = await serveHermes(t, (req, res, attempts) => {
+    if (req.method === 'POST') return json(res, { run_id: 'job' })
+    return json(res, running ? { status: 'running' } : completed(attempts[0].body.session_id, 'Ready'))
   })
-  await import('../src/background.ts?batch')
-  config = { ...config, prompt: 'Check tests.', model: 'original', effort: 'low', speed: 'priority' }
-  assert.deepEqual(await batch('batch-start', [pr]), { queued: 1, states: { [pr]: 'queued' } })
-  assert.equal((await send('status')).message, 'Queued for review.')
-  assert.equal(requests.length, 0)
-  assert.ok(!JSON.stringify(store).includes(config.key))
-  config = { ...config, prompt: 'New prompt', model: 'changed', effort: 'high', speed: 'normal' }
-  await import('../src/background.ts?resume-batch')
-  const alarm = alarms.get(pr.toLowerCase())
-  assert.ok(alarm.persistAcrossSessions)
-  await onAlarm(alarm)
-  assert.deepEqual(await batch('batch-start', [pr]), { queued: 0, states: { [pr]: 'running' } })
-  await onAlarm(alarm)
-  assert.deepEqual(await batch('batch-start', [pr]), { queued: 0, states: { [pr]: 'complete' } })
-  assert.equal((await send('status')).text, 'Ready')
-  assert.equal(sessions.get(requests[0].session_id)?.archived, true)
-  assert.deepEqual(
-    requests.map(({ session_id, ...body }) => body),
-    [
-      {
-        input: `Check tests.\n\n${pr}`,
-        model: 'original',
-        model_options: { reasoning: { effort: 'low' }, service_tier: 'priority' },
-      },
-    ],
-  )
-})
-
-test('A stale button in a second tab returns the saved review unless Review again was selected', async (t) => {
-  let starts = 0
-  await serveHermes(t, (_req, res) => {
-    starts++
-    res.end(JSON.stringify({ run_id: 'new-run' }))
-  })
-  await import('../src/background.ts?stale')
-  assert.equal((await send('status')).phase, 'idle')
-  store[`A:${pr.toLowerCase()}`] = { phase: 'complete', text: 'From another tab', session: 'keep' }
-  assert.equal((await send('review')).text, 'From another tab')
-  assert.equal(starts, 0)
-  assert.equal((await send('again')).phase, 'running')
-  assert.equal(starts, 1)
-})
-
-test('An interrupted cleanup cannot leave a timer polling an already saved review', async () => {
-  await import('../src/background.ts?obsolete')
-  const name = pr.toLowerCase()
-  const stored = { phase: 'complete', session: 'existing', text: 'done', savedAt: Date.now() }
-  store[`A:${name}`] = stored
-  alarms.set(name, { name })
-  await onAlarm({ name })
-  assert.equal(alarms.size, 0)
-  assert.equal((await send('status')).text, 'done')
-})
-
-test('A lost admission reuses its key, and a lost poll never resubmits the review', async (t) => {
-  const keys = []
-  const bodies = []
-  let polls = 0
-  const sessions = await serveHermes(t, async (req, res) => {
-    if (req.method === 'POST') {
-      let body = ''
-      for await (const chunk of req) body += chunk
-      bodies.push(JSON.parse(body))
-      keys.push(req.headers['idempotency-key'])
-      if (keys.length === 1) return res.destroy()
-      res.end(JSON.stringify({ run_id: 'recovered', status: 'queued', replayed: true }))
-    } else {
-      polls++
-      if (polls === 1) return res.destroy()
-      res.end(JSON.stringify({ run_id: 'recovered', session_id: 'chat', status: 'completed', output: 'ok' }))
-    }
-  })
-  await import('../src/background.ts?lost')
-  assert.equal((await send('review')).phase, 'retry')
-  assert.equal((await send('status')).phase, 'retry')
-  assert.equal(keys.length, 1)
-  assert.equal(sessions.get(bodies[0].session_id)?.archived, true)
-  sessions.get(bodies[0].session_id).archived = false
-  await import('../src/background.ts?retryLost')
-  assert.equal((await send('review')).phase, 'running')
-  assert.equal(keys[0], keys[1])
-  assert.deepEqual(bodies[0], bodies[1])
-  assert.equal(sessions.size, 1)
-  assert.equal(sessions.get(bodies[0].session_id)?.archived, false)
-  assert.equal((await send('status')).phase, 'retry')
-  assert.equal((await send('review')).phase, 'running')
-  assert.equal((await send('status')).phase, 'complete')
-  assert.equal(keys.length, 2)
-  assert.equal(polls, 2)
-})
-
-test('Triage verifies the repository and restores its run without another submission', async (t) => {
-  const triage = 'https://github.com/automattic/harper/pulls'
-  const url = 'https://github.com/Automattic/harper/pulls?q=is%3Aclosed&page=2'
-  const sendTriage = (action, currentUrl = url) => message({ action, triage }, {}, currentUrl)
-  const posts = []
-  config.prompt = 'Review only.'
-  config.triagePrompt = 'Sort by urgency.'
-  const sessions = await serveHermes(t, async (req, res) => {
-    if (req.method === 'POST') {
-      let body = ''
-      for await (const chunk of req) body += chunk
-      posts.push(JSON.parse(body))
-      res.end(JSON.stringify({ run_id: 'triage-job' }))
-    } else {
-      assert.equal(req.url, '/v1/runs/triage-job')
-      res.end(JSON.stringify({ status: 'completed', session_id: 'triage-chat', output: 'Triage ready' }))
-    }
-  })
-  await import('../src/background.ts?triage')
-  assert.equal(await sendTriage('review', pr), null)
-  assert.equal(await sendTriage('review', 'https://github.com/another/repo/pulls'), null)
-  assert.equal((await sendTriage('review')).phase, 'running')
-  assert.equal((await sendTriage('review')).phase, 'running')
-  await import('../src/background.ts?triageRestart')
-  await onAlarm(alarms.get(triage))
-  assert.ok(!alarms.has(triage))
-  assert.equal((await sendTriage('review')).text, 'Triage ready')
-  assert.equal((await send('status')).phase, 'idle')
-  assert.equal((await sendTriage('open')).phase, 'complete')
-  assert.equal(opened[0].url, 'https://chat.example/#/triage-chat')
-  assert.equal(posts.length, 1)
-  assert.equal(posts[0].input, `Sort by urgency.\n\n${triage}`)
-  assert.equal(sessions.get(posts[0].session_id)?.archived, true)
-  config.triagePrompt = undefined
-  assert.equal((await sendTriage('again')).phase, 'running')
-  assert.equal(posts[1].input, `Triage all open PRs in the repository linked below.\n\n${triage}`)
-  assert.notEqual(posts[0].session_id, posts[1].session_id)
-  assert.equal(sessions.get(posts[1].session_id)?.archived, true)
-})
-
-test('An Actions diagnosis uses its exact prompt and keeps a separate result and session', async (t) => {
-  const posts = []
-  const diagnose = (action, url = `${pr}/checks`) => message({ action, pr, kind: 'diagnosis' }, {}, url)
-  const sessions = await serveHermes(t, async (req, res) => {
-    if (req.method === 'POST') {
-      let body = ''
-      for await (const chunk of req) body += chunk
-      posts.push(JSON.parse(body))
-      res.end(JSON.stringify({ run_id: 'diagnosis-run' }))
-    } else {
-      assert.equal(req.url, '/v1/runs/diagnosis-run')
-      res.end(JSON.stringify({ status: 'completed', session_id: 'diagnosis-chat', output: 'Build failed' }))
-    }
-  })
-  await import('../src/background.ts?diagnosis')
-  config.prompt = 'Custom review prompt'
-  const review = { phase: 'complete', text: 'Saved review', session: 'review-chat', savedAt: 1 }
-  store[`A:${pr.toLowerCase()}`] = review
-  const triage = 'https://github.com/automattic/harper/pulls'
-  assert.equal(await message({ action: 'review', triage, kind: 'diagnosis' }, {}, triage), null)
-  assert.equal(await diagnose('review', `${pr}1/checks`), null)
-  assert.equal((await diagnose('status')).phase, 'idle')
+  await worker('queue')
+  config.prompt = 'Check tests.'
+  const choice = { model: 'original', effort: 'low', speed: 'priority' }
+  assert.equal((await batch('startBatch', [pr], choice)).queued, 1)
+  assert.equal((await list()).sessions[0].phase, 'queued')
   assert.equal(posts.length, 0)
-  const first = await Promise.all([diagnose('review'), diagnose('review')])
-  assert.ok(first.every(({ phase }) => phase === 'running'))
-  assert.equal(posts.length, 1)
-  assert.equal(
-    posts[0].input,
-    `Diagnose the GH Actions run on the PR linked below. If a problem is discovered, offer to fix it. Describe your plan for doing so.\n\n${pr}`,
-  )
-  assert.equal(sessions.get(posts[0].session_id)?.archived, true)
-  const [alarm] = alarms.values()
-  assert.notEqual(alarm.name, pr.toLowerCase())
-  await import('../src/background.ts?restoreDiagnosis')
-  await onAlarm(alarm)
-  assert.equal(alarms.size, 0)
-  assert.equal((await diagnose('status')).text, 'Build failed')
-  assert.equal((await send('status')).text, review.text)
-  await diagnose('open')
-  await send('open')
-  assert.deepEqual(
-    opened.map(({ url }) => url),
-    ['https://chat.example/#/diagnosis-chat', 'https://chat.example/#/review-chat'],
-  )
-  assert.equal(posts.length, 1)
-})
-
-test('An old submission retries with its saved key and without changing its request body', async (t) => {
-  const calls = []
-  const sessions = await serveHermes(t, async (req, res) => {
-    let body = ''
-    for await (const chunk of req) body += chunk
-    calls.push([req.url, req.headers['idempotency-key'], JSON.parse(body)])
-    res.end(JSON.stringify({ run_id: 'old-run', replayed: true }))
+  config = { ...config, prompt: 'Changed prompt', model: 'changed', effort: 'high', speed: 'normal' }
+  await worker('batch-restart')
+  await tick()
+  const { session_id: id, ...input } = posts[0].body
+  assert.deepEqual(input, {
+    input: `Check tests.\n\n${pr}`,
+    model: 'original',
+    model_options: { reasoning: { effort: 'low' }, service_tier: 'priority' },
   })
-  await import('../src/background.ts?legacySubmission')
-  store[`A:${pr.toLowerCase()}`] = {
-    phase: 'submitting',
-    pr,
-    key: 'old-key',
-    options: { prompt: 'Saved prompt', model: '', effort: '' },
-  }
-  assert.equal((await send('review')).phase, 'running')
-  assert.deepEqual(calls, [['/v1/runs', 'old-key', { input: `Saved prompt\n\n${pr}` }]])
-  assert.equal(sessions.size, 0)
+  assert.equal((await batch('startBatch', [pr])).queued, 0)
+  running = false
+  transcripts.set(id, answer('Ready'))
+  await tick()
+  assert.equal((await batch('getBatchStatus', [pr])).states[pr], 'complete')
+  assert.equal((await batch('startBatch', [pr])).queued, 1)
+  assert.deepEqual(
+    (await list()).sessions.map(({ phase }) => phase),
+    ['queued', 'complete'],
+  )
 })
 
-test('Local Hermes opens the session directly without an existing Web UI tab', async () => {
-  await import('../src/background.ts?local')
+test('Completed and running legacy records migrate without retaining result text', async (t) => {
+  let status = { status: 'running' }
+  const { transcripts } = await serveHermes(t, (_req, res) => json(res, status))
+  await worker('legacy')
+  store[`A:${seed}`] = { phase: 'complete', session: 'old', text: 'Do not cache' }
+  store[`A:diagnosis:${seed}`] = { phase: 'running', runId: 'legacy-run' }
+  alarms.set(`diagnosis:${seed}`, { name: `diagnosis:${seed}` })
+  transcripts.set('old', answer('From Hermes'))
+  assert.deepEqual(await list(), {
+    kind: 'listSessions',
+    legacyActive: true,
+    sessions: [{ id: 'old', phase: 'complete', text: 'From Hermes' }],
+  })
+  assert.deepEqual(store.old, { seedUrl: seed, runId: null })
+  assert.ok(!Object.hasOwn(store, `A:${seed}`))
+  status = completed('legacy-diagnosis', 'Finished')
+  transcripts.set('legacy-diagnosis', answer('Finished'))
+  await tick()
+  assert.deepEqual(store, { old: { seedUrl: seed, runId: null }, 'legacy-diagnosis': { seedUrl: seed, runId: null } })
+  assert.equal(alarms.size, 0)
+  assert.equal((await list()).sessions.length, 2)
+})
+
+test('Legacy queued and uncertain submissions never start from status checks or alarms', async (t) => {
+  const { requests } = await serveHermes(t)
+  await worker('legacy-unsubmitted')
+  const queued = `${seed}2`
+  const diagnosis = `diagnosis:${seed}`
+  store[`A:${seed}`] = { phase: 'submitting', key: 'no-session-id' }
+  store[`A:${diagnosis}`] = { phase: 'submitting', key: 'with-session-id', sessionId: 'review-old' }
+  store[`A:${queued}`] = { phase: 'queued', key: 'old-queue' }
+  for (const name of [seed, diagnosis, queued]) alarms.set(name, { name })
+  await tick()
+  assert.equal((await batch('getBatchStatus', [queued])).states[queued], 'failed')
+  await worker('legacy-unsubmitted-restart')
+  const { sessions, legacyActive } = await list()
+  assert.equal(legacyActive, undefined)
+  assert.deepEqual(
+    sessions.map(({ phase }) => phase),
+    ['failed', 'failed'],
+  )
+  assert.ok(sessions.every(({ message }) => message.includes('Submission could not be confirmed')))
+  assert.match((await list(queued, queued)).sessions[0].message, /did not start/)
+  assert.equal(alarms.size, 0)
+  assert.deepEqual(requests, [])
+})
+
+test('A batch alarm submits each selected PR at most once, even if Hermes does not respond', async (t) => {
+  const { posts } = await serveHermes(t, (_req, res) => res.destroy())
+  await worker('batch-lost-response')
+  assert.equal((await batch('startBatch', [pr, `${pr}2`])).queued, 2)
+  const scheduled = [...alarms.values()]
+  await Promise.all(scheduled.map(onAlarm))
+  await worker('batch-lost-response-restart')
+  await Promise.all(scheduled.map(onAlarm))
+  assert.deepEqual(
+    posts.map(({ body }) => `session:${body.session_id}`).sort(),
+    scheduled.map(({ name }) => name).sort(),
+  )
+  assert.equal((await batch('getBatchStatus', [pr])).states[pr], 'failed')
+  assert.equal(alarms.size, 0)
+})
+
+test('Local Hermes opens the saved session directly in Split View', async () => {
+  await worker('local')
   config.web = 'http://127.0.0.1:9120'
-  config.api = 'http://127.0.0.1:8642'
-  store[`A:${pr.toLowerCase()}`] = { phase: 'complete', session: 'stored-review', text: 'ok' }
-  assert.equal((await send('open')).phase, 'complete')
+  store['stored-review'] = { seedUrl: seed, runId: null }
+  assert.deepEqual(await open('stored-review'), { kind: 'openSession' })
   assert.deepEqual(opened, [
     { url: `${config.web}/#/stored-review`, splitWithTabId: 9, windowId: 5, pinned: false, active: true },
   ])
 })
 
-test('A review choice overrides the saved model, effort and speed for one review only', async (t) => {
-  const bodies = []
-  await serveHermes(t, async (req, res) => {
-    if (req.method === 'POST') {
-      let body = ''
-      for await (const chunk of req) body += chunk
-      bodies.push(JSON.parse(body))
-      res.end(JSON.stringify({ run_id: 'choice-run' }))
-    } else {
-      res.end(JSON.stringify({ status: 'completed', run_id: 'choice-run', session_id: 'chat', output: 'Done' }))
-    }
-  })
-  await import('../src/background.ts?choice')
-  config = { ...config, model: 'default-model', effort: 'low' }
-  const choice = { model: 'picked', effort: 'high', speed: 'priority' }
-  assert.equal((await message({ action: 'review', pr, choice }, {}, pr)).phase, 'running')
-  const { session_id: firstSession, ...firstBody } = bodies[0]
-  assert.match(firstSession, /^review-/)
-  assert.deepEqual(firstBody, {
-    input: `Review this PR for simplicity and verifiability.\n\n${pr}`,
-    model: 'picked',
-    model_options: { reasoning: { effort: 'high' }, service_tier: 'priority' },
-  })
-  assert.equal((await message({ action: 'status', pr }, {}, pr)).phase, 'complete')
-  assert.equal((await message({ action: 'again', pr }, {}, pr)).phase, 'running')
-  assert.equal(bodies[1].model, 'default-model')
-  assert.equal(bodies[1].model_options.reasoning.effort, 'low')
-})
-
-test('Model discovery lists IDs and falls back to an empty list when Hermes is unavailable', async (t) => {
-  const paths = []
+test('Model discovery returns IDs and falls back to an empty list when Hermes is unavailable', async (t) => {
   let available = true
-  await serveHermes(t, (req, res) => {
-    paths.push(req.url)
-    if (!available) return res.writeHead(503).end()
-    res.end(JSON.stringify({ data: [{ id: 'beta' }, { id: 'alpha' }] }))
-  })
-  await import('../src/background.ts?models')
-  assert.deepEqual(await send('models'), { models: ['alpha', 'beta'] })
+  const { requests } = await serveHermes(t, (_req, res) =>
+    available ? json(res, { data: [{ id: 'beta' }, { id: 'alpha' }] }) : res.writeHead(503).end(),
+  )
+  await worker('models')
+  assert.deepEqual((await message({ kind: 'listModels' })).models, ['alpha', 'beta'])
   available = false
-  assert.deepEqual(await send('models'), { models: [] })
+  assert.deepEqual((await message({ kind: 'listModels' })).models, [])
   config = undefined
-  assert.deepEqual(await send('models'), { models: [] })
-  assert.deepEqual(paths, ['/v1/models', '/v1/models'])
-})
-
-test('A batch choice queues every PR with the same model, effort and speed', async (t) => {
-  const bodies = []
-  await serveHermes(t, async (req, res) => {
-    if (req.method === 'POST') {
-      let body = ''
-      for await (const chunk of req) body += chunk
-      bodies.push(JSON.parse(body))
-      res.end(JSON.stringify({ run_id: 'batch-choice-run' }))
-    } else {
-      res.end(JSON.stringify({ status: 'completed', session_id: 'chat', output: 'Done' }))
-    }
-  })
-  await import('../src/background.ts?batch-choice')
-  const choice = { model: 'picked', effort: 'high', speed: 'priority' }
-  const prs = [pr, `${pr}1`]
-  assert.equal(
-    (await message({ action: 'batch-start', prs, choice }, {}, 'https://github.com/Automattic/harper/pulls')).queued,
-    2,
-  )
-  for (const alarm of alarms.values()) await onAlarm(alarm)
-  assert.equal(bodies.length, 2)
-  assert.ok(
-    bodies.every(
-      (body) =>
-        body.model === 'picked' &&
-        body.model_options.reasoning.effort === 'high' &&
-        body.model_options.service_tier === 'priority',
-    ),
-  )
+  assert.deepEqual((await message({ kind: 'listModels' })).models, [])
+  assert.deepEqual(requests, ['GET /v1/models', 'GET /v1/models'])
 })

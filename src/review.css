@@ -158,6 +158,12 @@ article > :first-child {
 article > :last-child {
   margin-bottom: 0;
 }
+section[aria-label="Hermes session"] {
+  margin-top: 12px;
+}
+section[aria-label="Hermes session"] .open {
+  margin-top: 6px;
+}
 .panel-title {
   margin: 0 0 8px;
 }

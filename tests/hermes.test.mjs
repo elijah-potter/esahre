@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import test from 'node:test'
-import * as client from '../src/hermes.ts'
+import * as client from '../src/background/hermes.ts'
 
 const pr = 'https://github.com/org/repo/pull/2'
 
