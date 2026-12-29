@@ -13,7 +13,7 @@
     "format": "biome format --write .",
     "fix": "biome check --write .",
     "check": "biome check --error-on-warnings . && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
-    "test": "node --test tests/*.test.mjs",
+    "test": "vitest run",
     "build": "pnpm run check && vite build && echo In chrome://extensions, enable Developer mode and select Load unpacked for dist/. To update, reload from the same folder and refresh GitHub."
   },
   "dependencies": {
@@ -31,6 +31,7 @@
     "jsdom": "29.1.1",
     "svelte-check": "4.8.2",
     "typescript": "6.0.3",
-    "vite": "8.4.1"
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
   }
 }

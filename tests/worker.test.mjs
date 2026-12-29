@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import test from 'node:test'
+import { beforeEach, test, vi } from 'vitest'
 
 const pr = 'https://github.com/Automattic/harper/pull/5331'
 const seed = pr.toLowerCase()
@@ -52,7 +52,7 @@ globalThis.chrome = {
   tabs: { create: async (opts) => opened.push(opts), get: async () => currentTab },
 }
 
-test.beforeEach(() => {
+beforeEach(() => {
   for (const key of Object.keys(store)) delete store[key]
   opened.length = 0
   alarms.clear()
@@ -66,7 +66,10 @@ test.beforeEach(() => {
   }
 })
 
-const worker = (name) => import(`../src/background/index.ts?${name}`)
+function reloadWorker() {
+  vi.resetModules()
+  return import('../src/background/index.ts')
+}
 const json = (res, value) => res.end(JSON.stringify(value))
 async function body(req) {
   let data = ''
@@ -102,7 +105,7 @@ async function serveHermes(t, respond = (_req, res) => res.writeHead(404).end())
     await respond(req, res, posts)
   }).listen(0, '127.0.0.1')
   await once(server, 'listening')
-  t.after(() => server.close())
+  t.onTestFinished(() => new Promise((resolve) => server.close(resolve)))
   config.api = `http://127.0.0.1:${server.address().port}`
   return { sessions, transcripts, posts, requests }
 }
@@ -128,7 +131,7 @@ const completed = (id, output) => ({ status: 'completed', session_id: id, output
 
 test('The worker rejects malformed requests, untrusted senders and targets outside the current tab', async (t) => {
   const { requests } = await serveHermes(t)
-  await worker('validate')
+  await reloadWorker()
   assert.equal(await message({ kind: 'startSession', seedUrl: seed, preset: 'custom' }), null)
   assert.equal(await message({ kind: 'startSession', seedUrl: 123, preset: 'review' }), null)
   assert.equal(await message({ kind: 'listSessions', seedUrl: seed }, pr, { frameId: 2 }), null)
@@ -146,13 +149,13 @@ test('A worker restart resumes an accepted run and clears its pointer only after
     assert.equal(req.url, '/v1/runs/run-a')
     return json(res, status)
   })
-  await worker('start')
+  await reloadWorker()
   const { sessionId: id } = await start()
   assert.deepEqual(store, { [id]: { seedUrl: seed, runId: 'run-a' } })
   assert.equal(sessions.get(id).archived, true)
   assert.equal(posts[0].body.session_id, id)
   assert.ok(alarms.get(`session:${id}`).persistAcrossSessions)
-  await worker('restore')
+  await reloadWorker()
   assert.match((await list()).sessions[0].message, /Waiting for approval/)
   status = completed(id, 'Saved result')
   assert.equal((await list()).sessions[0].text, 'Saved result')
@@ -162,7 +165,7 @@ test('A worker restart resumes an accepted run and clears its pointer only after
   assert.deepEqual(store[id], { seedUrl: seed, runId: null })
   assert.equal(alarms.size, 0)
   const runPolls = requests.filter((request) => request === 'GET /v1/runs/run-a').length
-  await worker('revisit')
+  await reloadWorker()
   assert.deepEqual((await list(seed, `${pr}/checks?job=123`)).sessions, [
     { id, phase: 'complete', text: 'Saved result' },
   ])
@@ -180,11 +183,11 @@ test('A lost admission is not replayed and a new request gets a new run', async 
     if (req.method !== 'POST') return json(res, { status: 'running' })
     return attempts.length === 1 ? res.destroy() : json(res, { run_id: 'new-run' })
   })
-  await worker('lost')
+  await reloadWorker()
   const { sessionId } = await start()
   assert.ok(!JSON.stringify(store).includes(config.key))
   assert.equal(alarms.size, 0)
-  await worker('after-lost-admission')
+  await reloadWorker()
   await onAlarm({ name: `session:${sessionId}` })
   const [view] = (await list()).sessions
   assert.equal(view.phase, 'failed')
@@ -203,7 +206,7 @@ test('A lost poll does not start another run', async (t) => {
     if (req.method === 'POST') return json(res, { run_id: 'known-run' })
     return ++polls === 1 ? res.destroy() : json(res, { status: 'running' })
   })
-  await worker('lost-poll')
+  await reloadWorker()
   await start()
   assert.match((await list()).sessions[0].message, /Cannot reach Hermes/)
   await tick()
@@ -217,7 +220,7 @@ test('Review and diagnosis use the same lifecycle and preserve both sessions', a
     const i = Number(req.url.at(-1)) - 1
     return json(res, completed(attempts[i].body.session_id, `Result ${i + 1}`))
   })
-  await worker('presets')
+  await reloadWorker()
   config.prompt = 'Custom review prompt'
   config.effort = 'low'
   const { sessionId: review } = await start(seed, 'review', pr, { model: 'picked', effort: 'high', speed: 'priority' })
@@ -250,7 +253,7 @@ test('Review and diagnosis use the same lifecycle and preserve both sessions', a
 
 test('Triage uses the saved prompt and matches filtered PR lists', async (t) => {
   const { posts } = await serveHermes(t, (_req, res) => json(res, { run_id: 'triage-run', status: 'running' }))
-  await worker('triage')
+  await reloadWorker()
   config.triagePrompt = 'Sort by urgency.'
   const url = `${triage}?q=is%3Aclosed&page=2`
   const { sessionId } = await start(triage, 'triage', url)
@@ -263,7 +266,7 @@ test('Triage uses the saved prompt and matches filtered PR lists', async (t) => 
 })
 
 test('Batch validates the repository and limit, then queues each seed once while it is busy', async () => {
-  await worker('batch-limit')
+  await reloadWorker()
   const prs = Array.from({ length: 25 }, (_, i) => pr + i)
   assert.equal(await batch('startBatch', [...prs, pr]), null)
   assert.equal(await batch('startBatch', [pr, pr.replace('harper', 'other')]), null)
@@ -280,14 +283,14 @@ test('A batch can review a PR again and each queued request retains its original
     if (req.method === 'POST') return json(res, { run_id: 'job' })
     return json(res, running ? { status: 'running' } : completed(attempts[0].body.session_id, 'Ready'))
   })
-  await worker('queue')
+  await reloadWorker()
   config.prompt = 'Check tests.'
   const choice = { model: 'original', effort: 'low', speed: 'priority' }
   assert.equal((await batch('startBatch', [pr], choice)).queued, 1)
   assert.equal((await list()).sessions[0].phase, 'queued')
   assert.equal(posts.length, 0)
   config = { ...config, prompt: 'Changed prompt', model: 'changed', effort: 'high', speed: 'normal' }
-  await worker('batch-restart')
+  await reloadWorker()
   await tick()
   const { session_id: id, ...input } = posts[0].body
   assert.deepEqual(input, {
@@ -310,7 +313,7 @@ test('A batch can review a PR again and each queued request retains its original
 test('Completed and running legacy records migrate without retaining result text', async (t) => {
   let status = { status: 'running' }
   const { transcripts } = await serveHermes(t, (_req, res) => json(res, status))
-  await worker('legacy')
+  await reloadWorker()
   store[`A:${seed}`] = { phase: 'complete', session: 'old', text: 'Do not cache' }
   store[`A:diagnosis:${seed}`] = { phase: 'running', runId: 'legacy-run' }
   alarms.set(`diagnosis:${seed}`, { name: `diagnosis:${seed}` })
@@ -332,7 +335,7 @@ test('Completed and running legacy records migrate without retaining result text
 
 test('Legacy queued and uncertain submissions never start from status checks or alarms', async (t) => {
   const { requests } = await serveHermes(t)
-  await worker('legacy-unsubmitted')
+  await reloadWorker()
   const queued = `${seed}2`
   const diagnosis = `diagnosis:${seed}`
   store[`A:${seed}`] = { phase: 'submitting', key: 'no-session-id' }
@@ -341,7 +344,7 @@ test('Legacy queued and uncertain submissions never start from status checks or 
   for (const name of [seed, diagnosis, queued]) alarms.set(name, { name })
   await tick()
   assert.equal((await batch('getBatchStatus', [queued])).states[queued], 'failed')
-  await worker('legacy-unsubmitted-restart')
+  await reloadWorker()
   const { sessions, legacyActive } = await list()
   assert.equal(legacyActive, undefined)
   assert.deepEqual(
@@ -356,11 +359,11 @@ test('Legacy queued and uncertain submissions never start from status checks or 
 
 test('A batch alarm submits each selected PR at most once, even if Hermes does not respond', async (t) => {
   const { posts } = await serveHermes(t, (_req, res) => res.destroy())
-  await worker('batch-lost-response')
+  await reloadWorker()
   assert.equal((await batch('startBatch', [pr, `${pr}2`])).queued, 2)
   const scheduled = [...alarms.values()]
   await Promise.all(scheduled.map(onAlarm))
-  await worker('batch-lost-response-restart')
+  await reloadWorker()
   await Promise.all(scheduled.map(onAlarm))
   assert.deepEqual(
     posts.map(({ body }) => `session:${body.session_id}`).sort(),
@@ -371,7 +374,7 @@ test('A batch alarm submits each selected PR at most once, even if Hermes does n
 })
 
 test('Local Hermes opens the saved session directly in Split View', async () => {
-  await worker('local')
+  await reloadWorker()
   config.web = 'http://127.0.0.1:9120'
   store['stored-review'] = { seedUrl: seed, runId: null }
   assert.deepEqual(await open('stored-review'), { kind: 'openSession' })
@@ -385,7 +388,7 @@ test('Model discovery returns IDs and falls back to an empty list when Hermes is
   const { requests } = await serveHermes(t, (_req, res) =>
     available ? json(res, { data: [{ id: 'beta' }, { id: 'alpha' }] }) : res.writeHead(503).end(),
   )
-  await worker('models')
+  await reloadWorker()
   assert.deepEqual((await message({ kind: 'listModels' })).models, ['alpha', 'beta'])
   available = false
   assert.deepEqual((await message({ kind: 'listModels' })).models, [])

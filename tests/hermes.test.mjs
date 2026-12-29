@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import test from 'node:test'
+import { test } from 'vitest'
 import * as client from '../src/background/hermes.ts'
 
 const pr = 'https://github.com/org/repo/pull/2'
@@ -10,7 +10,7 @@ const pr = 'https://github.com/org/repo/pull/2'
 async function fixture(t, handle) {
   const server = createServer(handle).listen(0, '127.0.0.1')
   await once(server, 'listening')
-  t.after(() => server.close())
+  t.onTestFinished(() => new Promise((resolve) => server.close(resolve)))
   return { api: `http://127.0.0.1:${server.address().port}/p/work`, key: 'test-only', model: 'm', effort: 'low' }
 }
 

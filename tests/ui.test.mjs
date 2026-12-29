@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { JSDOM } from 'jsdom'
+import { test } from 'vitest'
 import { bundle } from '../vite.config.ts'
 
 const pr = 'https://github.com/Automattic/harper/pull/5331'
@@ -15,7 +15,7 @@ async function page(t, html, url) {
   const dom = new JSDOM(html, { url, runScripts: 'outside-only', pretendToBeVisual: true })
   const media = Object.assign(new dom.window.EventTarget(), { matches: true })
   dom.window.matchMedia = () => media
-  t.after(() => {
+  t.onTestFinished(() => {
     dom.window.dispatchEvent(new dom.window.Event('pagehide'))
     dom.window.close()
   })

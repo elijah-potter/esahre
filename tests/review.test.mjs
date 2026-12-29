@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import * as review from '../src/review.ts'
 
 const pr = 'https://github.com/Automattic/harper/pull/5331'
