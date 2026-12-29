@@ -1,14 +1,15 @@
 <script lang="ts">
-  import { batchLimit } from './review.ts'
+  import ReviewButton from './ReviewButton.svelte'
+  import { batchLimit, type ReviewChoice } from './review.ts'
 
   let {
     controls,
     onreview,
     ontriage,
   }: {
-    controls: { count: number; hasRows: boolean; busy: boolean; expanded: boolean; message: string }
-    onreview: () => void
-    ontriage: () => void
+    controls: { count: number; hasRows: boolean; busy: boolean; message: string }
+    onreview: (choice: ReviewChoice) => void
+    ontriage: (choice: ReviewChoice) => void
   } = $props()
 
   const count = $derived(controls.count)
@@ -23,11 +24,7 @@
 </script>
 
 <div>
-  <button type="button" {disabled} onclick={(event) => event.isTrusted && !disabled && onreview()}>
-    Review selected
-  </button>
-  <button type="button" aria-expanded={controls.expanded} onclick={(event) => event.isTrusted && ontriage()}>
-    Triage all
-  </button>
+  <ReviewButton label="Review selected" busy={controls.busy} {disabled} onsubmit={onreview} />
+  <ReviewButton label="Triage all" busy={controls.busy} onsubmit={ontriage} />
   <span role="status">{note}</span>
 </div>

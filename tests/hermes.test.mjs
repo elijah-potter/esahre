@@ -119,3 +119,14 @@ test('An archive retry reuses the same session and requires an explicit archive 
     ['PATCH', '/p/work/api/sessions/saved-session', { archived: true }],
   ])
 })
+
+test('Model discovery returns sorted IDs and tolerates a malformed list', async (t) => {
+  const config = await fixture(t, (_req, res) => {
+    res.end(
+      JSON.stringify({
+        data: [{ id: 'zeta' }, { id: 'alpha' }, { id: '  beta  ' }, { name: 'no id' }, null, 'text'],
+      }),
+    )
+  })
+  assert.deepEqual(await client.listModels(config), ['alpha', 'beta', 'zeta'])
+})

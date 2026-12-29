@@ -58,6 +58,22 @@ export function reviewRequest(url: string, { model, effort, speed, prompt }: Rev
 
 export const efforts = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
 
+/** Per-review override of the saved model, effort and speed. Empty values keep the saved default. */
+export type ReviewChoice = Pick<Settings, 'model' | 'effort' | 'speed'>
+
+export function reviewChoice(value: unknown): ReviewChoice {
+  const fields = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>
+  const text = (key: string) => (typeof fields[key] === 'string' ? (fields[key] as string).trim() : '')
+  const model = text('model').slice(0, 200)
+  const effort = text('effort')
+  const speed = text('speed')
+  return {
+    model,
+    effort: efforts.includes(effort) ? effort : '',
+    speed: Object.hasOwn(speeds, speed) ? speed : '',
+  }
+}
+
 export const speeds = { '': 'Hermes default', normal: 'Normal', priority: 'Fast (Priority)', ultrafast: 'Ultrafast' }
 
 export function isLocal(address: string): boolean {
@@ -125,7 +141,10 @@ export function splitOptions(tab: SourceTab, web: string, session: string) {
 }
 
 export type SavedSettings = Settings & { scope: string }
-export type Action = 'review' | 'again' | 'status' | 'open' | 'settings'
+export type Action = 'review' | 'again' | 'status' | 'open' | 'settings' | 'models'
+
+/** Public model list. Never include pricing or provider metadata. */
+export type ModelsReply = { models: string[] }
 
 /** Public view only. Never include the API key, server response metadata or tool calls. */
 export type View =

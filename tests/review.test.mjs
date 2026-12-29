@@ -118,3 +118,17 @@ test('Previous settings can include a local Web UI permission', () => {
   assert.deepEqual(review.previousPermissions({ api, web: 'https://chat.example' }), ['http://127.0.0.1:8642/*'])
   assert.deepEqual(review.previousPermissions({ api, web: `${api}/web` }), ['http://127.0.0.1:8642/*'])
 })
+
+test('A review choice keeps valid values and falls back to defaults for invalid ones', () => {
+  assert.deepEqual(review.reviewChoice({ model: ' picked ', effort: 'high', speed: 'priority' }), {
+    model: 'picked',
+    effort: 'high',
+    speed: 'priority',
+  })
+  assert.deepEqual(review.reviewChoice({ model: 42, effort: 'ludicrous', speed: 'warp' }), {
+    model: '',
+    effort: '',
+    speed: '',
+  })
+  assert.deepEqual(review.reviewChoice(undefined), { model: '', effort: '', speed: '' })
+})

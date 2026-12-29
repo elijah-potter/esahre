@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { renderAnswer } from './markdown.ts'
-  import { type Action, prListUrl, prUrl, type View } from './review.ts'
+  import ReviewButton from './ReviewButton.svelte'
+  import { type Action, prListUrl, prUrl, type ReviewChoice, type View } from './review.ts'
 
   let {
     host,
@@ -15,7 +16,8 @@
     initial?: View
   } = $props()
 
-  let view = $state.raw<View>({ phase: 'idle' })
+  const current = (): View => initial ?? { phase: 'idle' }
+  let view = $state.raw(current())
   let busy = $state(false)
   const labels = $derived({
     idle: triage ? 'Triage all' : 'Review with Hermes',
@@ -40,7 +42,7 @@
     return 'message' in view && view.message !== 'Reviewing…' ? view.message : ''
   }
 
-  async function send(action: Action) {
+  async function send(action: Action, choice?: ReviewChoice) {
     if (busy || !isCurrent()) return
     busy = true
     if (action === 'review') {
@@ -49,7 +51,11 @@
     }
     try {
       const context = triage ? { triage: target } : { pr: target }
-      const reply = (await chrome.runtime.sendMessage({ action, ...context })) as View | undefined
+      const reply = (await chrome.runtime.sendMessage({
+        action,
+        ...context,
+        ...((choice?.model || choice?.effort || choice?.speed) && { choice }),
+      })) as View | undefined
       if (!isCurrent()) return
       if (!reply) throw new Error('Missing review status')
       if (action === 'open' || action === 'settings') note = statusText(reply)
@@ -61,9 +67,12 @@
     }
   }
 
+  export function start(choice: ReviewChoice) {
+    if (!running) void send('review', choice)
+  }
+
   onMount(() => {
-    if (initial) view = initial
-    else void send(triage ? 'review' : 'status')
+    if (!initial) void send('status')
   })
 
   $effect(() => {
@@ -75,15 +84,7 @@
 
 <h2 class="panel-title">{host.ariaLabel}</h2>
 <div>
-  <button
-    type="button"
-    class="review"
-    disabled={running}
-    aria-busy={running}
-    onclick={(event) => event.isTrusted && !running && send('review')}
-  >
-    {labels[view.phase]}
-  </button>
+  <ReviewButton label={labels[view.phase]} busy={running} onsubmit={start} />
   <button
     type="button"
     class="open"

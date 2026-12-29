@@ -56,6 +56,17 @@ export async function prepareArchivedSession(config: Settings, id: string): Prom
   }
 }
 
+/** Model IDs offered by the Hermes API, sorted for a stable picker list. */
+export async function listModels(config: Settings): Promise<string[]> {
+  const data = await request(config, '/v1/models', { method: 'GET' })
+  const models = Array.isArray(data.data) ? data.data : []
+  const ids = models.flatMap((model) => {
+    const id = typeof model?.id === 'string' ? model.id.trim() : ''
+    return id ? [id] : []
+  })
+  return [...new Set(ids)].sort()
+}
+
 /** A retry after a lost response must use the same admission key. */
 export async function startRun(config: Settings, url: string, key: string, sessionId?: string): Promise<string> {
   const result = await request(config, '/v1/runs', {

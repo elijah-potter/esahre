@@ -422,3 +422,80 @@ test('Local Hermes opens the session directly without an existing Web UI tab', a
     { url: `${config.web}/#/stored-review`, splitWithTabId: 9, windowId: 5, pinned: false, active: true },
   ])
 })
+
+test('A review choice overrides the saved model, effort and speed for one review only', async (t) => {
+  const bodies = []
+  await serveHermes(t, async (req, res) => {
+    if (req.method === 'POST') {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      bodies.push(JSON.parse(body))
+      res.end(JSON.stringify({ run_id: 'choice-run' }))
+    } else {
+      res.end(JSON.stringify({ status: 'completed', run_id: 'choice-run', session_id: 'chat', output: 'Done' }))
+    }
+  })
+  await import('../src/background.ts?choice')
+  config = { ...config, model: 'default-model', effort: 'low' }
+  const choice = { model: 'picked', effort: 'high', speed: 'priority' }
+  assert.equal((await message({ action: 'review', pr, choice }, {}, pr)).phase, 'running')
+  const { session_id: firstSession, ...firstBody } = bodies[0]
+  assert.match(firstSession, /^review-/)
+  assert.deepEqual(firstBody, {
+    input: `Review this PR for simplicity and verifiability.\n\n${pr}`,
+    model: 'picked',
+    model_options: { reasoning: { effort: 'high' }, service_tier: 'priority' },
+  })
+  assert.equal((await message({ action: 'status', pr }, {}, pr)).phase, 'complete')
+  assert.equal((await message({ action: 'again', pr }, {}, pr)).phase, 'running')
+  assert.equal(bodies[1].model, 'default-model')
+  assert.equal(bodies[1].model_options.reasoning.effort, 'low')
+})
+
+test('Model discovery lists IDs and falls back to an empty list when Hermes is unavailable', async (t) => {
+  const paths = []
+  let available = true
+  await serveHermes(t, (req, res) => {
+    paths.push(req.url)
+    if (!available) return res.writeHead(503).end()
+    res.end(JSON.stringify({ data: [{ id: 'beta' }, { id: 'alpha' }] }))
+  })
+  await import('../src/background.ts?models')
+  assert.deepEqual(await send('models'), { models: ['alpha', 'beta'] })
+  available = false
+  assert.deepEqual(await send('models'), { models: [] })
+  config = undefined
+  assert.deepEqual(await send('models'), { models: [] })
+  assert.deepEqual(paths, ['/v1/models', '/v1/models'])
+})
+
+test('A batch choice queues every PR with the same model, effort and speed', async (t) => {
+  const bodies = []
+  await serveHermes(t, async (req, res) => {
+    if (req.method === 'POST') {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      bodies.push(JSON.parse(body))
+      res.end(JSON.stringify({ run_id: 'batch-choice-run' }))
+    } else {
+      res.end(JSON.stringify({ status: 'completed', session_id: 'chat', output: 'Done' }))
+    }
+  })
+  await import('../src/background.ts?batch-choice')
+  const choice = { model: 'picked', effort: 'high', speed: 'priority' }
+  const prs = [pr, `${pr}1`]
+  assert.equal(
+    (await message({ action: 'batch-start', prs, choice }, {}, 'https://github.com/Automattic/harper/pulls')).queued,
+    2,
+  )
+  for (const alarm of alarms.values()) await onAlarm(alarm)
+  assert.equal(bodies.length, 2)
+  assert.ok(
+    bodies.every(
+      (body) =>
+        body.model === 'picked' &&
+        body.model_options.reasoning.effort === 'high' &&
+        body.model_options.service_tier === 'priority',
+    ),
+  )
+})

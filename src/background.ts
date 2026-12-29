@@ -1,4 +1,4 @@
-import { type Progress, prepareArchivedSession, readRun, startRun } from './hermes.ts'
+import { listModels, type Progress, prepareArchivedSession, readRun, startRun } from './hermes.ts'
 import {
   type Action,
   type BatchReply,
@@ -7,10 +7,13 @@ import {
   defaultPromptFor,
   hostPattern,
   type ListState,
+  type ModelsReply,
   prListRepo,
   prListUrl,
   prUrl,
+  type ReviewChoice,
   type ReviewOptions,
+  reviewChoice,
   type SavedSettings,
   type SourceTab,
   splitOptions,
@@ -71,7 +74,7 @@ async function loadReview(config: SavedSettings, pr: string) {
 
 const saveReview = (config: SavedSettings, pr: string, state: Checkpoint) => local.set({ [slotFor(config, pr)]: state })
 
-function prepareReview(config: SavedSettings, pr: string, state?: Checkpoint) {
+function prepareReview(config: SavedSettings, pr: string, state?: Checkpoint, choice?: ReviewChoice) {
   const pending = state?.phase === 'submitting' || state?.phase === 'queued' ? state : undefined
   const { model, effort, speed = '' } = config
   const fallback = defaultPromptFor(pr)
@@ -80,15 +83,26 @@ function prepareReview(config: SavedSettings, pr: string, state?: Checkpoint) {
   return {
     pr: pending?.pr ?? pr,
     key,
-    options: { model, effort, speed, prompt: pending ? fallback : (prompt ?? fallback), ...pending?.options },
+    options: {
+      model: choice?.model || model,
+      effort: choice?.effort || effort,
+      speed: choice?.speed || speed,
+      prompt: pending ? fallback : (prompt ?? fallback),
+      ...pending?.options,
+    },
     // Old checkpoints might already have submitted a body without session_id.
     sessionId: pending ? (pending.sessionId ?? null) : `review-${key}`,
     archiveConfirmed: pending?.archiveConfirmed ?? false,
   }
 }
 
-async function startReview(config: SavedSettings, pr: string, state?: Checkpoint): Promise<View> {
-  const pending = prepareReview(config, pr, state)
+async function startReview(
+  config: SavedSettings,
+  pr: string,
+  state?: Checkpoint,
+  choice?: ReviewChoice,
+): Promise<View> {
+  const pending = prepareReview(config, pr, state, choice)
   await saveReview(config, pr, { phase: 'submitting', ...pending })
   if (pending.sessionId && !pending.archiveConfirmed) {
     await prepareArchivedSession(config, pending.sessionId)
@@ -114,7 +128,12 @@ async function pollReview(config: SavedSettings, pr: string, runId: string): Pro
 }
 
 /** Requests for the same PR share a lock. Only explicitly queued work can start from an alarm. */
-async function handle(action: Action | 'dispatch', pr: string, tab?: SourceTab): Promise<View> {
+async function handle(
+  action: Exclude<Action, 'models'> | 'dispatch',
+  pr: string,
+  tab?: SourceTab,
+  choice?: ReviewChoice,
+): Promise<View> {
   const config = await getConfig()
   if (action === 'settings' || !config) {
     if (tab && action !== 'status') await chrome.runtime.openOptionsPage()
@@ -130,7 +149,7 @@ async function handle(action: Action | 'dispatch', pr: string, tab?: SourceTab):
   if (state?.phase === 'complete' && action !== 'again') return reviewView(state)
   if (statusOnly && state?.phase !== 'running') return reviewView(state)
   if (!(await hasApiAccess(config))) throw new Error(accessDenied)
-  if (state?.phase !== 'running') return startReview(config, pr, state)
+  if (state?.phase !== 'running') return startReview(config, pr, state, choice)
   if (!statusOnly) return reviewView(state)
   const view = await pollReview(config, pr, state.runId)
   if (tab && view.phase !== 'running') await chrome.alarms.clear(pr.toLowerCase())
@@ -150,15 +169,15 @@ chrome.alarms.onAlarm.addListener(({ name: pr }) => {
     })
 })
 
-async function queueReview(config: SavedSettings, pr: string, index: number) {
+async function queueReview(config: SavedSettings, pr: string, index: number, choice?: ReviewChoice) {
   const state = await loadReview(config, pr)
   if (!canQueue(state?.phase ?? 'idle')) return false
   await chrome.alarms.create(pr.toLowerCase(), { ...polling, delayInMinutes: (1 + 2 * index) / 60 })
-  await saveReview(config, pr, { phase: 'queued', ...prepareReview(config, pr, state) })
+  await saveReview(config, pr, { phase: 'queued', ...prepareReview(config, pr, state, choice) })
   return true
 }
 
-async function batch(prs: string[], enqueue: boolean): Promise<BatchReply> {
+async function batch(prs: string[], enqueue: boolean, choice?: ReviewChoice): Promise<BatchReply> {
   const config = await getConfig()
   if (!config) {
     if (enqueue) await chrome.runtime.openOptionsPage()
@@ -169,7 +188,7 @@ async function batch(prs: string[], enqueue: boolean): Promise<BatchReply> {
   if (enqueue) {
     if (!(await hasApiAccess(config))) return { states: {}, message: accessDenied }
     const results = await Promise.allSettled(
-      prs.map((pr, i) => navigator.locks.request(pr.toLowerCase(), () => queueReview(config, pr, i))),
+      prs.map((pr, i) => navigator.locks.request(pr.toLowerCase(), () => queueReview(config, pr, i, choice))),
     )
     queued = results.filter((result) => result.status === 'fulfilled' && result.value).length
     failed = results.filter((result) => result.status === 'rejected').length
@@ -196,8 +215,13 @@ chrome.runtime.onMessage.addListener((request, sender, respond) => {
   const isBatch = request?.action === 'batch-start' || request?.action === 'batch-status'
   chrome.tabs
     .get(id)
-    .then<View | BatchReply | undefined>((tab) => {
+    .then<View | BatchReply | ModelsReply | undefined>(async (tab) => {
       const url = tab.url ?? ''
+      if (request?.action === 'models') {
+        const config = await getConfig()
+        if (!config || !(await hasApiAccess(config))) return { models: [] }
+        return { models: await listModels(config) }
+      }
       if (isBatch) {
         const repo = prListRepo(url)
         if (
@@ -212,20 +236,23 @@ chrome.runtime.onMessage.addListener((request, sender, respond) => {
         )
           return
         const unique = new Map<string, string>(request.prs.map((pr: string) => [pr.toLowerCase(), pr]))
-        return batch([...unique.values()], request.action === 'batch-start')
+        return batch([...unique.values()], request.action === 'batch-start', reviewChoice(request.choice))
       }
       if (!['status', 'review', 'again', 'settings', 'open'].includes(request?.action)) return
       const pr = prUrl(url)
       const list = prListUrl(url)
       const target = pr && pr === request.pr ? pr : list && list === request.triage ? list : null
       if (!target) return
-      return navigator.locks.request(target.toLowerCase(), () => handle(request.action, target, { ...tab, id }))
+      const choice = reviewChoice(request.choice)
+      return navigator.locks.request(target.toLowerCase(), () => handle(request.action, target, { ...tab, id }, choice))
     })
     .then(respond, (error) =>
       respond(
         isBatch
           ? { states: {}, message: 'Could not load batch review status.' }
-          : { phase: 'retry', message: error.message || 'Hermes request failed.' },
+          : request?.action === 'models'
+            ? { models: [] }
+            : { phase: 'retry', message: error.message || 'Hermes request failed.' },
       ),
     )
   return true

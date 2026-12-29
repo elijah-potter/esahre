@@ -34,7 +34,7 @@ function captureTrustedClick(win) {
   const handlers = new Map()
   const on = win.ShadowRoot.prototype.addEventListener
   win.ShadowRoot.prototype.addEventListener = function (name, listener, opts) {
-    if (name === 'click') handlers.set(this, listener)
+    if (name === 'click' && opts !== true && !opts?.capture) handlers.set(this, listener)
     return on.call(this, name, listener, opts)
   }
   return (target) => {
@@ -305,7 +305,9 @@ test('Triage starts once from an empty filtered PR list and restores its result 
     },
   }
   win.eval(await bundle('src/content.ts'))
-  const [review, element] = panels[0].querySelectorAll('button')
+  const [reviewSplit, triageSplit] = panels[0].querySelectorAll('.split')
+  const review = reviewSplit.querySelector('.review')
+  const element = triageSplit.querySelector('.review')
   assert.ok(review.disabled)
   element.click()
   assert.deepEqual(calls, [{ action: 'status', triage }])
@@ -315,7 +317,7 @@ test('Triage starts once from an empty filtered PR list and restores its result 
   await delay(5)
   const host = win.document.querySelector('.hermes-pr-triage')
   assert.equal(host.nextElementSibling.firstElementChild.id, 'pr-list-view-container')
-  assert.equal(element.getAttribute('aria-expanded'), 'true')
+  assert.ok(triageSplit.querySelector('.picker-toggle'))
   assert.equal(panels[1].querySelector('article h2').textContent, 'Triage ready')
   win.history.pushState({}, '', pr)
   win.document.dispatchEvent(new win.Event('turbo:load'))
@@ -332,6 +334,58 @@ test('Triage starts once from an empty filtered PR list and restores its result 
   ])
 })
 
+test('The triage toolbar applies a choice to both the first run and a rerun', async (t) => {
+  const win = await page(
+    t,
+    '<main id="repo-content-pjax-container"></main>',
+    'https://github.com/Automattic/harper/pulls',
+  )
+  const panels = capturePanels(win)
+  const click = captureTrustedClick(win)
+  const starts = []
+  let discovery = 0
+  win.chrome = {
+    runtime: {
+      sendMessage: async (request) => {
+        if (request.action === 'models') return { models: ++discovery === 1 ? [] : ['picked'] }
+        if (request.action === 'status') return { phase: 'idle' }
+        starts.push(request)
+        return { phase: 'complete', text: 'Triage ready' }
+      },
+    },
+  }
+  win.eval(await bundle('src/content.ts'))
+  await delay(0)
+  const split = panels[0].querySelectorAll('.split')[1]
+  const arrow = split.querySelector('.picker-toggle')
+  click(arrow)
+  await delay(0)
+  assert.match(split.querySelector('[role=status]').textContent, /No models available/)
+  click(arrow)
+  for (const [action, speed] of [
+    ['review', 'priority'],
+    ['again', 'normal'],
+  ]) {
+    click(arrow)
+    await delay(0)
+    const [model, effort, tier] = split.querySelectorAll('select')
+    for (const [select, value] of [
+      [model, 'picked'],
+      [effort, 'high'],
+      [tier, speed],
+    ]) {
+      select.value = value
+      select.dispatchEvent(new win.Event('change'))
+    }
+    click(split.querySelector('.review'))
+    await delay(0)
+    assert.equal(starts.at(-1).action, action)
+    assert.deepEqual({ ...starts.at(-1).choice }, { model: 'picked', effort: 'high', speed })
+  }
+  assert.equal(starts.length, 2)
+  assert.equal(discovery, 2)
+})
+
 test('Retry reconnects an interrupted request but a terminal failure offers a new review', async (t) => {
   const win = await page(t, '<main><h1>Title</h1></main>', pr)
   const panels = capturePanels(win)
@@ -344,10 +398,10 @@ test('Retry reconnects an interrupted request but a terminal failure offers a ne
   win.eval(await bundle('src/content.ts'))
   await delay(5)
   const element = panels[0].querySelector('.review')
-  assert.equal(element.textContent, 'Retry')
+  assert.equal(element.textContent.trim(), 'Retry')
   trustedClick(element)
   await delay(5)
-  assert.equal(element.textContent, 'Start new review')
+  assert.equal(element.textContent.trim(), 'Start new review')
 })
 
 test('The controls require deliberate clicks, poll to completion, and open without another review', async (t) => {
@@ -389,7 +443,73 @@ test('The controls require deliberate clicks, poll to completion, and open witho
   trustedClick(open)
   assert.deepEqual(requests, ['status', 'review', 'status', 'open'])
   await delay(5)
-  assert.equal(submit.textContent, 'Review again')
+  assert.equal(submit.textContent.trim(), 'Review again')
   trustedClick(submit)
   assert.equal(requests.at(-1), 'again')
+})
+
+test('The review picker offers model, effort and speed for a single review', async (t) => {
+  const win = await page(t, '<main><h1>Title</h1></main>', pr)
+  const panels = capturePanels(win)
+  const trustedClick = captureTrustedClick(win)
+  const requests = []
+  win.chrome = {
+    runtime: {
+      sendMessage: async (request) => {
+        requests.push(request)
+        if (request.action === 'models') return { models: ['hermes-large', 'hermes-mini'] }
+        return request.action === 'status' ? { phase: 'idle' } : { phase: 'complete', text: 'Ready' }
+      },
+    },
+  }
+  win.eval(await bundle('src/content.ts'))
+  await delay(5)
+  const [submit, toggle] = panels[0].querySelectorAll('.split button')
+  assert.equal(panels[0].querySelector('.picker'), null)
+  trustedClick(toggle)
+  await delay(5)
+  const picker = panels[0].querySelector('.picker')
+  assert.ok(picker)
+  const [model, effort, speed] = picker.querySelectorAll('select')
+  assert.deepEqual(
+    [...model.options].map((option) => option.value),
+    ['', 'hermes-large', 'hermes-mini'],
+  )
+  assert.deepEqual(
+    [...effort.options].map((option) => option.value),
+    ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+  )
+  assert.deepEqual(
+    [...speed.options].map((option) => option.value),
+    ['', 'normal', 'priority', 'ultrafast'],
+  )
+  model.value = 'hermes-mini'
+  model.dispatchEvent(new win.Event('change'))
+  speed.value = 'priority'
+  speed.dispatchEvent(new win.Event('change'))
+  trustedClick(submit)
+  await delay(5)
+  const last = requests.at(-1)
+  assert.equal(last.action, 'review')
+  assert.equal(last.pr, pr)
+  assert.deepEqual({ ...last.choice }, { model: 'hermes-mini', effort: '', speed: 'priority' })
+  assert.equal(panels[0].querySelector('.picker'), null)
+  trustedClick(toggle)
+  await delay(5)
+  const resetModel = panels[0].querySelector('.picker select')
+  assert.equal(resetModel.value, '')
+  assert.equal(requests.filter(({ action }) => action === 'models').length, 1)
+  resetModel.dispatchEvent(new win.Event('click', { bubbles: true, composed: true, cancelable: true }))
+  await delay(0)
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+  resetModel.focus()
+  resetModel.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true }))
+  await delay(0)
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(panels[0].activeElement, toggle)
+  trustedClick(toggle)
+  await delay(0)
+  win.document.querySelector('h1').click()
+  await delay(0)
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false')
 })

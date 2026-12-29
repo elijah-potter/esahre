@@ -14,9 +14,13 @@ export function shadow(host: HTMLElement, css = styles) {
 export function mountPanel(target: string, triage = false, initial?: View) {
   const host = document.createElement('aside')
   host.setAttribute('aria-label', triage ? 'Hermes triage' : 'Hermes review')
-  const panel = mount(ReviewPanel, { target: shadow(host), props: { host, target, triage, initial } })
+  const panel = mount(ReviewPanel, {
+    target: shadow(host),
+    props: { host, target, triage, initial },
+  })
   return {
     host,
+    start: panel.start,
     remove() {
       void unmount(panel)
       host.remove()

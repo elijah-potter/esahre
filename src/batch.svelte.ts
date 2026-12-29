@@ -3,7 +3,16 @@ import { SvelteMap } from 'svelte/reactivity'
 import BatchRow from './BatchRow.svelte'
 import BatchToolbar from './BatchToolbar.svelte'
 import { mountPanel, shadow } from './panel.ts'
-import { type BatchReply, batchLimit, canQueue, type ListState, prListRepo, prUrl, type View } from './review.ts'
+import {
+  type BatchReply,
+  batchLimit,
+  canQueue,
+  type ListState,
+  prListRepo,
+  prUrl,
+  type ReviewChoice,
+  type View,
+} from './review.ts'
 
 const titleLinks = 'a[data-testid="listitem-title-link"], .js-issue-row a[id$="_link"]'
 
@@ -13,7 +22,6 @@ function mountList(repo: string, anchor: Element) {
   const selection = () => [...rows.values()].filter(({ row }) => row.checked)
   const controls = $state({
     busy: false,
-    expanded: false,
     message: '',
     get count() {
       return selection().length
@@ -28,12 +36,11 @@ function mountList(repo: string, anchor: Element) {
   const isCurrent = () => host.isConnected && prListRepo(location.href) === repo
   let panel: ReturnType<typeof mountPanel> | undefined
 
-  function showTriage(initial?: View) {
+  function showTriage(initial: View) {
     const next = mountPanel(target, true, initial)
     next.host.classList.add('hermes-pr-triage')
     next.host.tabIndex = -1
     anchor.before(next.host)
-    controls.expanded = true
     panel = next
     return next
   }
@@ -43,8 +50,11 @@ function mountList(repo: string, anchor: Element) {
     if (isCurrent() && !panel && view?.phase && view.phase !== 'idle') showTriage(view)
   }
 
-  function focusTriage() {
-    if (isCurrent()) (panel ?? showTriage()).host.focus()
+  function startTriage(choice: ReviewChoice) {
+    if (!isCurrent()) return
+    const current = panel ?? showTriage({ phase: 'idle' })
+    current.start(choice)
+    current.host.focus()
   }
 
   function mountRow(pr: string, link: HTMLAnchorElement) {
@@ -105,13 +115,13 @@ function mountList(repo: string, anchor: Element) {
 
   const poll = () => void refresh().catch(() => undefined)
 
-  async function start() {
+  async function start(choice: ReviewChoice) {
     if (controls.busy || !isCurrent()) return
     const prs = selection().map((entry) => entry.pr)
     controls.busy = true
     revision++
     try {
-      const reply = (await chrome.runtime.sendMessage({ action: 'batch-start', prs })) as BatchReply
+      const reply = (await chrome.runtime.sendMessage({ action: 'batch-start', prs, choice })) as BatchReply
       if (!isCurrent()) return
       apply(reply)
       controls.message =
@@ -127,7 +137,7 @@ function mountList(repo: string, anchor: Element) {
 
   const toolbar = mount(BatchToolbar, {
     target: shadow(host),
-    props: { controls, onreview: start, ontriage: focusTriage },
+    props: { controls, onreview: start, ontriage: startTriage },
   })
   anchor.before(host)
   void restoreTriage().catch(() => undefined)
