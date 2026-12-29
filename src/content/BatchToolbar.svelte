@@ -1,6 +1,6 @@
 <script lang="ts">
+  import { batchLimit, type ReviewChoice } from '../review.ts'
   import ReviewButton from './ReviewButton.svelte'
-  import { batchLimit, type ReviewChoice } from './review.ts'
 
   let {
     controls,

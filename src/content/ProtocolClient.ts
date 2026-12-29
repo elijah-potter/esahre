@@ -1,5 +1,5 @@
-import type { Kind, Preset, ReplyOf, RequestOf } from './protocol.ts'
-import type { ReviewChoice } from './review.ts'
+import type { Kind, Preset, ReplyOf, RequestOf } from '../protocol.ts'
+import type { ReviewChoice } from '../review.ts'
 
 async function send<K extends Kind>(request: RequestOf<K>): Promise<ReplyOf<K>> {
   const response = await chrome.runtime.sendMessage(request)

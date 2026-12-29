@@ -1,11 +1,11 @@
 import { mount, unmount } from 'svelte'
 import { SvelteMap } from 'svelte/reactivity'
+import { isBusy, type ListState, type SessionView } from '../protocol.ts'
+import { batchLimit, prListRepo, prUrl, type ReviewChoice } from '../review.ts'
 import BatchRow from './BatchRow.svelte'
 import BatchToolbar from './BatchToolbar.svelte'
 import { getBatchStatus, listSessions, startBatch } from './ProtocolClient.ts'
 import { mountPanel, shadow } from './panel.ts'
-import { isBusy, type ListState, type SessionView } from './protocol.ts'
-import { batchLimit, prListRepo, prUrl, type ReviewChoice } from './review.ts'
 
 const titleLinks = 'a[data-testid="listitem-title-link"], .js-issue-row a[id$="_link"]'
 

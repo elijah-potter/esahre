@@ -8,7 +8,7 @@ export default {
   minimum_chrome_version: '155',
   icons,
   action: { default_title: 'Hermes PR Review settings', default_icon: icons },
-  options_ui: { page: 'src/options.html', open_in_tab: true },
+  options_ui: { page: 'src/options/index.html', open_in_tab: true },
   permissions: ['storage', 'alarms'],
   host_permissions: ['https://github.com/*'],
   optional_host_permissions: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*', 'http://[::1]/*'],
@@ -17,8 +17,8 @@ export default {
   content_scripts: [
     {
       matches: ['https://github.com/*'],
-      js: ['src/content.ts'],
-      css: ['src/pr-layout.css'],
+      js: ['src/content/index.ts'],
+      css: ['src/content/pr-layout.css'],
       run_at: 'document_idle' as const,
     },
   ],

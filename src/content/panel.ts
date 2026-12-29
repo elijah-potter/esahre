@@ -1,5 +1,5 @@
 import { mount, unmount } from 'svelte'
-import type { SessionView } from './protocol.ts'
+import type { SessionView } from '../protocol.ts'
 import ReviewPanel from './ReviewPanel.svelte'
 import styles from './review.css?inline'
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { isBusy, type ListState } from './protocol.ts'
+  import { isBusy, type ListState } from '../protocol.ts'
 
   let {
     pr,

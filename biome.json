@@ -5,7 +5,25 @@
   "formatter": { "indentStyle": "space", "lineWidth": 120 },
   "javascript": { "formatter": { "quoteStyle": "single", "semicolons": "asNeeded" } },
   "html": { "experimentalFullSupportEnabled": true, "formatter": { "enabled": true, "indentScriptAndStyle": true } },
+  "linter": {
+    "rules": {
+      "style": {
+        "noRestrictedImports": {
+          "level": "error",
+          "options": {
+            "patterns": [
+              { "group": ["**/content", "**/content/**"], "message": "Content script code is private to src/content." }
+            ]
+          }
+        }
+      }
+    }
+  },
   "overrides": [
+    {
+      "includes": ["src/content/**"],
+      "linter": { "rules": { "style": { "noRestrictedImports": "off" } } }
+    },
     {
       "includes": ["src/background/index.ts"],
       "linter": { "rules": { "style": { "useBlockStatements": "error", "noNestedTernary": "error" } } }

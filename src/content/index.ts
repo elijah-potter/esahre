@@ -1,6 +1,6 @@
+import { prUrl, seedUrl } from '../review.ts'
 import { clearBatchList, syncBatchList } from './batch.svelte.ts'
 import { mountPanel } from './panel.ts'
-import { prUrl, seedUrl } from './review.ts'
 
 function place(host: HTMLElement, anchor: Element, column: boolean) {
   host.classList.toggle('hermes-pr-review-column', column)

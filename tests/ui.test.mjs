@@ -57,7 +57,7 @@ test('GitHub navigation mounts one control and drops a late result for a differe
   win.chrome = {
     runtime: { sendMessage: (req) => new Promise((resolve) => calls.push({ ...req, resolve })) },
   }
-  win.eval(await bundle('src/content.ts'))
+  win.eval(await bundle('src/content/index.ts'))
   assert.equal(calls.length, 0)
   async function visit(url) {
     win.history.pushState({}, '', url)
@@ -123,7 +123,7 @@ test('The same panel moves between the conversation column and the header fallba
       },
     },
   }
-  win.eval(await bundle('src/content.ts'))
+  win.eval(await bundle('src/content/index.ts'))
   const { document } = win
   const pane = document.querySelector('[data-position="end"]')
   const header = document.querySelector('h1')
@@ -157,7 +157,8 @@ test('The same panel moves between the conversation column and the header fallba
 })
 
 test('Remote options request only the API host, restrict storage, and never copy the key to another address', async (t) => {
-  const win = await page(t, await readFile('src/options.html', 'utf8'), 'https://extension.test/src/options.html')
+  const optionsPage = 'src/options/index.html'
+  const win = await page(t, await readFile(optionsPage, 'utf8'), `https://extension.test/${optionsPage}`)
   let saved,
     trusted = false,
     allowed = false
@@ -184,7 +185,7 @@ test('Remote options request only the API host, restrict storage, and never copy
       remove: async () => true,
     },
   }
-  win.eval(await bundle('src/options.ts'))
+  win.eval(await bundle('src/options/index.ts'))
   await delay(10)
   const field = (id) => win.document.getElementById(id)
   const set = (id, value) => {
@@ -245,7 +246,7 @@ test('A Markdown fence around an entire review does not hide formatted text or c
   const panels = capturePanels(win)
   const text = '```markdown\n## Summary\n\nUse `const`.\n```'
   win.chrome = { runtime: { sendMessage: async () => history(complete(text)) } }
-  win.eval(await bundle('src/content.ts'))
+  win.eval(await bundle('src/content/index.ts'))
   await delay(5)
   const result = panels[0].querySelector('article')
   assert.equal(result.querySelector('h2').textContent, 'Summary')
@@ -273,7 +274,7 @@ test('The PR list can queue completed rows and disables rows with queued work', 
       },
     },
   }
-  win.eval(await bundle('src/content.ts'))
+  win.eval(await bundle('src/content/index.ts'))
   await delay(5)
   const [controls, first, saved] = panels
   const element = controls.querySelector('button')
@@ -315,7 +316,7 @@ test('Triage starts once from an empty filtered PR list and restores its result 
       },
     },
   }
-  win.eval(await bundle('src/content.ts'))
+  win.eval(await bundle('src/content/index.ts'))
   const [reviewSplit, triageSplit] = panels[0].querySelectorAll('.split')
   const review = reviewSplit.querySelector('.review')
   const element = triageSplit.querySelector('.review')
@@ -364,7 +365,7 @@ test('The triage toolbar applies a choice to both the first run and a rerun', as
       },
     },
   }
-  win.eval(await bundle('src/content.ts'))
+  win.eval(await bundle('src/content/index.ts'))
   await delay(0)
   const split = panels[0].querySelectorAll('.split')[1]
   const arrow = split.querySelector('.picker-toggle')
@@ -424,7 +425,7 @@ test('The controls require deliberate clicks, poll to completion, and open the s
       },
     },
   }
-  win.eval(await bundle('src/content.ts'))
+  win.eval(await bundle('src/content/index.ts'))
   await delay(5)
   const panel = panels[0]
   const submit = panel.querySelector('.review')
@@ -463,7 +464,7 @@ test('The panel shows an uncertain submission without starting another run', asy
       },
     },
   }
-  win.eval(await bundle('src/content.ts'))
+  win.eval(await bundle('src/content/index.ts'))
   await delay(5)
   const panel = panels[0]
   assert.match(panel.textContent, /Submission could not be confirmed/)
@@ -497,7 +498,7 @@ test('The Checks tab adds a diagnosis with the same session messages and keeps t
       },
     },
   }
-  win.eval(await bundle('src/content.ts'))
+  win.eval(await bundle('src/content/index.ts'))
   await delay(0)
   const panel = panels[0]
   const button = panel.querySelector('.diagnose')
@@ -535,7 +536,7 @@ test('The review picker offers model, effort and speed for a single review', asy
       },
     },
   }
-  win.eval(await bundle('src/content.ts'))
+  win.eval(await bundle('src/content/index.ts'))
   await delay(5)
   const [submit, toggle] = panels[0].querySelectorAll('.split button')
   assert.equal(panels[0].querySelector('.picker'), null)

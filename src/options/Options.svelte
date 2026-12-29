@@ -9,7 +9,7 @@
     type SavedSettings,
     settings,
     speeds,
-  } from './review.ts'
+  } from '../review.ts'
 
   let previous: SavedSettings | undefined
   let fields = $state(formFields())

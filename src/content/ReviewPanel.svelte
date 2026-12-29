@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import { isBusy, type Preset, type SessionView } from '../protocol.ts'
+  import { type ReviewChoice, seedUrl } from '../review.ts'
   import { renderAnswer } from './markdown.ts'
   import { listSessions, openSession, openSettings, startSession } from './ProtocolClient.ts'
-  import { isBusy, type Preset, type SessionView } from './protocol.ts'
   import ReviewButton from './ReviewButton.svelte'
-  import { type ReviewChoice, seedUrl } from './review.ts'
 
   let {
     host,

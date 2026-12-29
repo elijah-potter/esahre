@@ -1,7 +1,7 @@
 <script lang="ts">
   import Sparkles from '@lucide/svelte/icons/sparkles'
+  import { efforts, type ReviewChoice, speeds } from '../review.ts'
   import { listModels } from './ProtocolClient.ts'
-  import { efforts, type ReviewChoice, speeds } from './review.ts'
 
   const defaults = { model: '', effort: '', speed: '' }
 
