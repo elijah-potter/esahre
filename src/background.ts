@@ -1,6 +1,7 @@
 import { listModels, type Progress, prepareArchivedSession, readRun, startRun } from './hermes.ts'
 import {
   type Action,
+  actionsDiagnosisPrompt,
   type BatchReply,
   batchLimit,
   canQueue,
@@ -65,20 +66,29 @@ async function getConfig(): Promise<SavedSettings | undefined> {
   return (await local.get('config')).config as SavedSettings | undefined
 }
 
-const slotFor = (config: SavedSettings, pr: string) => `${config.scope}:${pr.toLowerCase()}`
+const diagnosisPrefix = 'diagnosis:'
+const runName = (url: string, diagnosis = false) => `${diagnosis ? diagnosisPrefix : ''}${url.toLowerCase()}`
+const slotFor = (config: SavedSettings, name: string) => `${config.scope}:${name.toLowerCase()}`
 
-async function loadReview(config: SavedSettings, pr: string) {
-  const slot = slotFor(config, pr)
+async function loadReview(config: SavedSettings, name: string) {
+  const slot = slotFor(config, name)
   return (await local.get(slot))[slot] as Checkpoint | undefined
 }
 
-const saveReview = (config: SavedSettings, pr: string, state: Checkpoint) => local.set({ [slotFor(config, pr)]: state })
+const saveReview = (config: SavedSettings, name: string, state: Checkpoint) =>
+  local.set({ [slotFor(config, name)]: state })
 
-function prepareReview(config: SavedSettings, pr: string, state?: Checkpoint, choice?: ReviewChoice) {
+function prepareReview(
+  config: SavedSettings,
+  pr: string,
+  state?: Checkpoint,
+  choice?: ReviewChoice,
+  diagnosis = false,
+) {
   const pending = state?.phase === 'submitting' || state?.phase === 'queued' ? state : undefined
   const { model, effort, speed = '' } = config
-  const fallback = defaultPromptFor(pr)
-  const prompt = prListUrl(pr) ? config.triagePrompt : config.prompt
+  const fallback = diagnosis ? actionsDiagnosisPrompt : defaultPromptFor(pr)
+  const prompt = diagnosis ? fallback : prListUrl(pr) ? config.triagePrompt : config.prompt
   const key = pending?.key ?? crypto.randomUUID()
   return {
     pr: pending?.pr ?? pr,
@@ -98,15 +108,13 @@ function prepareReview(config: SavedSettings, pr: string, state?: Checkpoint, ch
 
 async function startReview(
   config: SavedSettings,
-  pr: string,
-  state?: Checkpoint,
-  choice?: ReviewChoice,
+  name: string,
+  pending: ReturnType<typeof prepareReview>,
 ): Promise<View> {
-  const pending = prepareReview(config, pr, state, choice)
-  await saveReview(config, pr, { phase: 'submitting', ...pending })
+  await saveReview(config, name, { phase: 'submitting', ...pending })
   if (pending.sessionId && !pending.archiveConfirmed) {
     await prepareArchivedSession(config, pending.sessionId)
-    await saveReview(config, pr, { phase: 'submitting', ...pending, archiveConfirmed: true })
+    await saveReview(config, name, { phase: 'submitting', ...pending, archiveConfirmed: true })
   }
   const runId = await startRun(
     { ...config, ...pending.options },
@@ -114,32 +122,38 @@ async function startReview(
     pending.key,
     pending.sessionId ?? undefined,
   )
-  await saveReview(config, pr, { phase: 'running', runId })
-  await chrome.alarms.create(pr.toLowerCase(), polling)
+  await saveReview(config, name, { phase: 'running', runId })
+  await chrome.alarms.create(name, polling)
   return reviewing
 }
 
-async function pollReview(config: SavedSettings, pr: string, runId: string): Promise<View> {
+async function pollReview(config: SavedSettings, name: string, runId: string): Promise<View> {
   const progress = await readRun(config, runId)
   if (progress.phase === 'running') return progress
   const result = progress.phase === 'complete' ? { ...progress, savedAt: Date.now() } : progress
-  await saveReview(config, pr, result)
+  await saveReview(config, name, result)
   return reviewView(result)
 }
 
 /** Requests for the same PR share a lock. Only explicitly queued work can start from an alarm. */
 async function handle(
-  action: Exclude<Action, 'models'> | 'dispatch',
+  action: Action | 'dispatch',
   pr: string,
   tab?: SourceTab,
   choice?: ReviewChoice,
-): Promise<View> {
+  diagnosis = false,
+): Promise<View | ModelsReply> {
   const config = await getConfig()
+  if (action === 'models') {
+    if (!config || !(await hasApiAccess(config))) return { models: [] }
+    return { models: await listModels(config) }
+  }
   if (action === 'settings' || !config) {
     if (tab && action !== 'status') await chrome.runtime.openOptionsPage()
     return { phase: 'idle' }
   }
-  const state = await loadReview(config, pr)
+  const name = runName(pr, diagnosis)
+  const state = await loadReview(config, name)
   if (action === 'open') {
     if (!tab || state?.phase !== 'complete') throw new Error('No saved Hermes session. Refresh the page.')
     await chrome.tabs.create(splitOptions(tab, config.web, state.session))
@@ -149,20 +163,22 @@ async function handle(
   if (state?.phase === 'complete' && action !== 'again') return reviewView(state)
   if (statusOnly && state?.phase !== 'running') return reviewView(state)
   if (!(await hasApiAccess(config))) throw new Error(accessDenied)
-  if (state?.phase !== 'running') return startReview(config, pr, state, choice)
+  if (state?.phase !== 'running') return startReview(config, name, prepareReview(config, pr, state, choice, diagnosis))
   if (!statusOnly) return reviewView(state)
-  const view = await pollReview(config, pr, state.runId)
-  if (tab && view.phase !== 'running') await chrome.alarms.clear(pr.toLowerCase())
+  const view = await pollReview(config, name, state.runId)
+  if (tab && view.phase !== 'running') await chrome.alarms.clear(name)
   return view
 }
 
 // Work queued by an explicit batch click can start after the list tab closes.
-chrome.alarms.onAlarm.addListener(({ name: pr }) => {
-  if (prUrl(pr) !== pr && prListUrl(pr) !== pr) return
+chrome.alarms.onAlarm.addListener(({ name }) => {
+  const diagnosis = name.startsWith(diagnosisPrefix)
+  const url = diagnosis ? name.slice(diagnosisPrefix.length) : name
+  if (prUrl(url) !== url && (diagnosis || prListUrl(url) !== url)) return
   return navigator.locks
-    .request(pr, async () => {
-      const view = await handle('dispatch', pr)
-      if (view.phase !== 'running') await chrome.alarms.clear(pr)
+    .request(name, async () => {
+      const view = await handle('dispatch', url, undefined, undefined, diagnosis)
+      if (!('models' in view) && view.phase !== 'running') await chrome.alarms.clear(name)
     })
     .catch(() => {
       /* Keep the checkpoint and try again on the next tick. */
@@ -215,13 +231,8 @@ chrome.runtime.onMessage.addListener((request, sender, respond) => {
   const isBatch = request?.action === 'batch-start' || request?.action === 'batch-status'
   chrome.tabs
     .get(id)
-    .then<View | BatchReply | ModelsReply | undefined>(async (tab) => {
+    .then<View | BatchReply | ModelsReply | undefined>((tab) => {
       const url = tab.url ?? ''
-      if (request?.action === 'models') {
-        const config = await getConfig()
-        if (!config || !(await hasApiAccess(config))) return { models: [] }
-        return { models: await listModels(config) }
-      }
       if (isBatch) {
         const repo = prListRepo(url)
         if (
@@ -238,13 +249,16 @@ chrome.runtime.onMessage.addListener((request, sender, respond) => {
         const unique = new Map<string, string>(request.prs.map((pr: string) => [pr.toLowerCase(), pr]))
         return batch([...unique.values()], request.action === 'batch-start', reviewChoice(request.choice))
       }
-      if (!['status', 'review', 'again', 'settings', 'open'].includes(request?.action)) return
+      if (!['status', 'review', 'again', 'settings', 'open', 'models'].includes(request?.action)) return
       const pr = prUrl(url)
       const list = prListUrl(url)
-      const target = pr && pr === request.pr ? pr : list && list === request.triage ? list : null
-      if (!target) return
+      const diagnosis = request.kind === 'diagnosis'
+      const target = pr && pr === request.pr ? pr : !diagnosis && list && list === request.triage ? list : null
+      if (!target && request.action !== 'models') return
       const choice = reviewChoice(request.choice)
-      return navigator.locks.request(target.toLowerCase(), () => handle(request.action, target, { ...tab, id }, choice))
+      return navigator.locks.request(runName(target ?? 'models', diagnosis), () =>
+        handle(request.action, target ?? '', { ...tab, id }, choice, diagnosis),
+      )
     })
     .then(respond, (error) =>
       respond(

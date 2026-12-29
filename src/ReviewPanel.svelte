@@ -17,8 +17,8 @@
   } = $props()
 
   const current = (): View => initial ?? { phase: 'idle' }
-  let view = $state.raw(current())
-  let busy = $state(false)
+  const review = createRun(current())
+  const diagnosis = createRun({ phase: 'idle' }, true)
   const labels = $derived({
     idle: triage ? 'Triage all' : 'Review with Hermes',
     running: triage ? 'Triaging…' : 'Reviewing…',
@@ -26,78 +26,133 @@
     failed: triage ? 'Start new triage' : 'Start new review',
     complete: triage ? 'Triage again' : 'Review again',
   })
-  const running = $derived(view.phase === 'running')
-  const failed = $derived(view.phase === 'failed' || view.phase === 'retry')
-  let note = $derived(statusText(view))
-
   function isCurrent() {
     return host.isConnected && target === (triage ? prListUrl : prUrl)(location.href)
   }
 
-  function statusText(view: View) {
-    if (view.phase === 'complete' && view.savedAt) {
-      const saved = new Date(view.savedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-      return triage ? `Saved ${saved}.` : `Saved ${saved}. Review again after new commits.`
-    }
-    return 'message' in view && view.message !== 'Reviewing…' ? view.message : ''
-  }
+  function createRun(initialView: View, diagnose = false) {
+    let view = $state.raw(initialView)
+    let busy = $state(false)
+    const running = $derived(view.phase === 'running')
+    const failed = $derived(view.phase === 'failed' || view.phase === 'retry')
+    let note = $derived(statusText(view))
 
-  async function send(action: Action, choice?: ReviewChoice) {
-    if (busy || !isCurrent()) return
-    busy = true
-    if (action === 'review') {
-      if (view.phase === 'complete') action = 'again'
-      view = { phase: 'running', message: 'Reviewing…' }
+    function statusText(status: View) {
+      if (status.phase === 'complete' && status.savedAt) {
+        const saved = new Date(status.savedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+        return triage || diagnose ? `Saved ${saved}.` : `Saved ${saved}. Review again after new commits.`
+      }
+      if (!('message' in status)) return ''
+      return status.message === 'Reviewing…' ? (diagnose ? 'Diagnosing actions…' : '') : status.message
     }
-    try {
-      const context = triage ? { triage: target } : { pr: target }
-      const reply = (await chrome.runtime.sendMessage({
-        action,
-        ...context,
-        ...((choice?.model || choice?.effort || choice?.speed) && { choice }),
-      })) as View | undefined
-      if (!isCurrent()) return
-      if (!reply) throw new Error('Missing review status')
-      if (action === 'open' || action === 'settings') note = statusText(reply)
-      else view = reply
-    } catch {
-      if (isCurrent()) view = { phase: 'retry', message: 'Refresh the page to reconnect the extension.' }
-    } finally {
-      busy = false
+
+    async function send(action: Action, choice?: ReviewChoice) {
+      if (busy || !isCurrent()) return
+      busy = true
+      if (action === 'review') {
+        if (view.phase === 'complete') action = 'again'
+        view = { phase: 'running', message: 'Reviewing…' }
+      }
+      try {
+        const context = triage ? { triage: target } : { pr: target }
+        const reply = (await chrome.runtime.sendMessage({
+          action,
+          ...context,
+          ...(diagnose && { kind: 'diagnosis' }),
+          ...((choice?.model || choice?.effort || choice?.speed) && { choice }),
+        })) as View | undefined
+        if (!isCurrent()) return
+        if (!reply) throw new Error('Missing run status')
+        if (action === 'open' || action === 'settings') note = statusText(reply)
+        else view = reply
+      } catch {
+        if (isCurrent()) view = { phase: 'retry', message: 'Refresh the page to reconnect the extension.' }
+      } finally {
+        busy = false
+      }
+    }
+
+    function start(choice?: ReviewChoice) {
+      if (!running) void send('review', choice)
+    }
+
+    $effect(() => {
+      if (!running || busy) return
+      const timer = window.setTimeout(() => void send('status'), 2500)
+      return () => clearTimeout(timer)
+    })
+
+    return {
+      get view() {
+        return view
+      },
+      get running() {
+        return running
+      },
+      get failed() {
+        return failed
+      },
+      get note() {
+        return note
+      },
+      send,
+      start,
     }
   }
 
   export function start(choice: ReviewChoice) {
-    if (!running) void send('review', choice)
+    review.start(choice)
   }
 
   onMount(() => {
-    if (!initial) void send('status')
-  })
-
-  $effect(() => {
-    if (!running || busy) return
-    const timer = window.setTimeout(() => void send('status'), 2500)
-    return () => clearTimeout(timer)
+    if (!initial) void review.send('status')
+    if (!triage) void diagnosis.send('status')
   })
 </script>
 
 <h2 class="panel-title">{host.ariaLabel}</h2>
 <div>
-  <ReviewButton label={labels[view.phase]} busy={running} onsubmit={start} />
+  <ReviewButton label={labels[review.view.phase]} busy={review.running} onsubmit={start} />
+  {#if !triage}
+    <button
+      type="button"
+      class="diagnose"
+      disabled={diagnosis.running}
+      aria-busy={diagnosis.running}
+      onclick={(event) => event.isTrusted && diagnosis.start()}
+    >
+      Diagnose Actions
+    </button>
+  {/if}
   <button
     type="button"
     class="open"
-    hidden={view.phase !== 'complete'}
-    onclick={(event) => event.isTrusted && send('open')}
+    hidden={review.view.phase !== 'complete'}
+    onclick={(event) => event.isTrusted && review.send('open')}
   >
     Open session
   </button>
-  <button type="button" class="settings" hidden={!failed} onclick={(event) => event.isTrusted && send('settings')}>
+  {#if diagnosis.view.phase === 'complete'}
+    <button type="button" class="open" onclick={(event) => event.isTrusted && diagnosis.send('open')}>
+      Open diagnosis session
+    </button>
+  {/if}
+  <button
+    type="button"
+    class="settings"
+    hidden={!review.failed && !diagnosis.failed}
+    onclick={(event) => event.isTrusted && review.send('settings')}
+  >
     Settings
   </button>
-  <span role="status" class={failed ? 'error' : ''}>{note}</span>
+  <span role="status" class={review.failed ? 'error' : ''}>{review.note}</span>
+  {#if !triage}
+    <span role="status" aria-label="Actions diagnosis" class={diagnosis.failed ? 'error' : ''}>{diagnosis.note}</span>
+  {/if}
 </div>
-{#if view.phase === 'complete'}
-  <article aria-label={host.ariaLabel} {@attach renderAnswer(view.text)}></article>
+{#if review.view.phase === 'complete'}
+  <article aria-label={host.ariaLabel} {@attach renderAnswer(review.view.text)}></article>
+{/if}
+{#if diagnosis.view.phase === 'complete'}
+  <article aria-label="Actions diagnosis" {@attach renderAnswer(diagnosis.view.text)}></article>
 {/if}

@@ -51,7 +51,12 @@ test('GitHub navigation mounts one control and drops a late result for a differe
   )
   const calls = []
   const roots = capturePanels(win)
-  win.chrome = { runtime: { sendMessage: (req) => new Promise((resolve) => calls.push({ ...req, resolve })) } }
+  win.chrome = {
+    runtime: {
+      sendMessage: (req) =>
+        req.kind === 'diagnosis' ? { phase: 'idle' } : new Promise((resolve) => calls.push({ ...req, resolve })),
+    },
+  }
   win.eval(await bundle('src/content.ts'))
   assert.equal(calls.length, 0)
   async function visit(url) {
@@ -111,6 +116,7 @@ test('The same panel moves between the conversation column and the header fallba
   win.chrome = {
     runtime: {
       sendMessage: async (request) => {
+        if (request.kind === 'diagnosis') return { phase: 'idle' }
         calls.push({ ...request })
         return { phase: 'complete', text: 'Saved review' }
       },
@@ -309,6 +315,7 @@ test('Triage starts once from an empty filtered PR list and restores its result 
   const review = reviewSplit.querySelector('.review')
   const element = triageSplit.querySelector('.review')
   assert.ok(review.disabled)
+  assert.equal(panels[0].querySelector('.diagnose'), null)
   element.click()
   assert.deepEqual(calls, [{ action: 'status', triage }])
   assert.equal(win.document.querySelector('.hermes-pr-triage'), null)
@@ -319,6 +326,7 @@ test('Triage starts once from an empty filtered PR list and restores its result 
   assert.equal(host.nextElementSibling.firstElementChild.id, 'pr-list-view-container')
   assert.ok(triageSplit.querySelector('.picker-toggle'))
   assert.equal(panels[1].querySelector('article h2').textContent, 'Triage ready')
+  assert.equal(panels[1].querySelector('.diagnose'), null)
   win.history.pushState({}, '', pr)
   win.document.dispatchEvent(new win.Event('turbo:load'))
   assert.ok(!host.isConnected)
@@ -394,7 +402,9 @@ test('Retry reconnects an interrupted request but a terminal failure offers a ne
     { phase: 'retry', message: 'Interrupted' },
     { phase: 'failed', message: 'Expired' },
   ]
-  win.chrome = { runtime: { sendMessage: async () => views.shift() } }
+  win.chrome = {
+    runtime: { sendMessage: async ({ kind }) => (kind === 'diagnosis' ? { phase: 'idle' } : views.shift()) },
+  }
   win.eval(await bundle('src/content.ts'))
   await delay(5)
   const element = panels[0].querySelector('.review')
@@ -418,7 +428,8 @@ test('The controls require deliberate clicks, poll to completion, and open witho
   }
   win.chrome = {
     runtime: {
-      sendMessage: async ({ action }) => {
+      sendMessage: async ({ action, kind }) => {
+        if (kind === 'diagnosis') return { phase: 'idle' }
         requests.push(action)
         if (requests.length === 1) return { phase: 'idle' }
         if (action === 'review') return { phase: 'running', message: 'Reviewing…' }
@@ -446,6 +457,53 @@ test('The controls require deliberate clicks, poll to completion, and open witho
   assert.equal(submit.textContent.trim(), 'Review again')
   trustedClick(submit)
   assert.equal(requests.at(-1), 'again')
+})
+
+test('The Checks tab runs and displays a diagnosis without replacing the review', async (t) => {
+  const win = await page(t, '<main><h1>Title</h1></main>', `${pr}/checks`)
+  const panels = capturePanels(win)
+  const click = captureTrustedClick(win)
+  const requests = []
+  let finish
+  win.chrome = {
+    runtime: {
+      sendMessage: async ({ action, kind, pr }) => {
+        if (kind !== 'diagnosis') return { phase: 'complete', text: 'Saved review' }
+        requests.push({ action, pr })
+        if (action === 'review')
+          return new Promise((resolve) => {
+            finish = resolve
+          })
+        return { phase: 'idle' }
+      },
+    },
+  }
+  win.eval(await bundle('src/content.ts'))
+  await delay(0)
+  const panel = panels[0]
+  const button = panel.querySelector('.diagnose')
+  assert.equal(button.textContent.trim(), 'Diagnose Actions')
+  button.click()
+  assert.deepEqual(requests, [{ action: 'status', pr }])
+  click(button)
+  click(button)
+  await delay(0)
+  assert.ok(button.disabled)
+  assert.equal(panel.querySelector('[role=status][aria-label="Actions diagnosis"]').textContent, 'Diagnosing actions…')
+  assert.equal(panel.querySelector('article[aria-label="Hermes review"]').textContent.trim(), 'Saved review')
+  finish({ phase: 'complete', text: '**Test failed**' })
+  await delay(0)
+  assert.ok(!button.disabled)
+  assert.equal(panel.querySelector('article[aria-label="Actions diagnosis"] strong').textContent, 'Test failed')
+  click([...panel.querySelectorAll('.open')].find((element) => element.textContent.trim() === 'Open diagnosis session'))
+  await delay(0)
+  click(button)
+  assert.deepEqual(requests, [
+    { action: 'status', pr },
+    { action: 'review', pr },
+    { action: 'open', pr },
+    { action: 'again', pr },
+  ])
 })
 
 test('The review picker offers model, effort and speed for a single review', async (t) => {

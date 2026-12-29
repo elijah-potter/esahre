@@ -39,6 +39,8 @@ export interface Settings {
 
 export const defaultReviewPrompt = 'Review this PR for simplicity and verifiability.'
 export const defaultTriagePrompt = 'Triage all open PRs in the repository linked below.'
+export const actionsDiagnosisPrompt =
+  'Diagnose the GH Actions run on the PR linked below. If a problem is discovered, offer to fix it. Describe your plan for doing so.'
 export const defaultPromptFor = (url: string) => (prListUrl(url) ? defaultTriagePrompt : defaultReviewPrompt)
 const customPrompt = (prompt?: string) => (prompt?.trim() ? prompt : '')
 export type ReviewOptions = Pick<Settings, 'model' | 'effort' | 'speed' | 'prompt'>

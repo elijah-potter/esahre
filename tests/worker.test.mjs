@@ -392,6 +392,53 @@ test('Triage verifies the repository and restores its run without another submis
   assert.equal(sessions.get(posts[1].session_id)?.archived, true)
 })
 
+test('An Actions diagnosis uses its exact prompt and keeps a separate result and session', async (t) => {
+  const posts = []
+  const diagnose = (action, url = `${pr}/checks`) => message({ action, pr, kind: 'diagnosis' }, {}, url)
+  const sessions = await serveHermes(t, async (req, res) => {
+    if (req.method === 'POST') {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      posts.push(JSON.parse(body))
+      res.end(JSON.stringify({ run_id: 'diagnosis-run' }))
+    } else {
+      assert.equal(req.url, '/v1/runs/diagnosis-run')
+      res.end(JSON.stringify({ status: 'completed', session_id: 'diagnosis-chat', output: 'Build failed' }))
+    }
+  })
+  await import('../src/background.ts?diagnosis')
+  config.prompt = 'Custom review prompt'
+  const review = { phase: 'complete', text: 'Saved review', session: 'review-chat', savedAt: 1 }
+  store[`A:${pr.toLowerCase()}`] = review
+  const triage = 'https://github.com/automattic/harper/pulls'
+  assert.equal(await message({ action: 'review', triage, kind: 'diagnosis' }, {}, triage), null)
+  assert.equal(await diagnose('review', `${pr}1/checks`), null)
+  assert.equal((await diagnose('status')).phase, 'idle')
+  assert.equal(posts.length, 0)
+  const first = await Promise.all([diagnose('review'), diagnose('review')])
+  assert.ok(first.every(({ phase }) => phase === 'running'))
+  assert.equal(posts.length, 1)
+  assert.equal(
+    posts[0].input,
+    `Diagnose the GH Actions run on the PR linked below. If a problem is discovered, offer to fix it. Describe your plan for doing so.\n\n${pr}`,
+  )
+  assert.equal(sessions.get(posts[0].session_id)?.archived, true)
+  const [alarm] = alarms.values()
+  assert.notEqual(alarm.name, pr.toLowerCase())
+  await import('../src/background.ts?restoreDiagnosis')
+  await onAlarm(alarm)
+  assert.equal(alarms.size, 0)
+  assert.equal((await diagnose('status')).text, 'Build failed')
+  assert.equal((await send('status')).text, review.text)
+  await diagnose('open')
+  await send('open')
+  assert.deepEqual(
+    opened.map(({ url }) => url),
+    ['https://chat.example/#/diagnosis-chat', 'https://chat.example/#/review-chat'],
+  )
+  assert.equal(posts.length, 1)
+})
+
 test('An old submission retries with its saved key and without changing its request body', async (t) => {
   const calls = []
   const sessions = await serveHermes(t, async (req, res) => {
