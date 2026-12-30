@@ -234,6 +234,7 @@ test('Review and diagnosis use the same lifecycle and preserve both sessions', a
   const diagnosisInput = `Check the build.\n\n${pr}`
   const { sessionId: review } = await start(seed, reviewInput, pr, {
     model: 'picked',
+    provider: 'second',
     effort: 'high',
     speed: 'priority',
   })
@@ -243,6 +244,7 @@ test('Review and diagnosis use the same lifecycle and preserve both sessions', a
     session_id: review,
     input: reviewInput,
     model: 'picked',
+    provider: 'second',
     model_options: { reasoning: { effort: 'high' }, service_tier: 'priority' },
   })
   assert.deepEqual(posts[1].body, {
@@ -310,7 +312,7 @@ test('A batch can review a PR again and each queued request retains its original
     return json(res, running ? { status: 'running' } : completed(attempts[0].body.session_id, 'Ready'))
   })
   await reloadWorker()
-  const choice = { model: 'original', effort: 'low', speed: 'priority' }
+  const choice = { model: 'original', provider: 'custom:local', effort: 'low', speed: 'priority' }
   assert.equal((await batch('startBatch', [pr], choice, 'Check tests.')).queued, 1)
   assert.equal((await list()).sessions[0].phase, 'queued')
   assert.equal(posts.length, 0)
@@ -321,6 +323,7 @@ test('A batch can review a PR again and each queued request retains its original
   assert.deepEqual(input, {
     input: `Check tests.\n\n${pr}`,
     model: 'original',
+    provider: 'custom:local',
     model_options: { reasoning: { effort: 'low' }, service_tier: 'priority' },
   })
   assert.equal((await batch('startBatch', [pr])).queued, 0)
@@ -421,16 +424,24 @@ test('Local Hermes opens the saved session directly in Split View', async () => 
   ])
 })
 
-test('Model discovery returns IDs and falls back to an empty list when Hermes is unavailable', async (t) => {
-  let available = true
-  const { requests } = await serveHermes(t, (_req, res) =>
-    available ? json(res, { data: [{ id: 'beta' }, { id: 'alpha' }] }) : res.writeHead(503).end(),
-  )
+test('Model discovery distinguishes empty catalogs, unsupported servers, and request failures', async (t) => {
+  let status = 200
+  let providers = [{ slug: 'first', name: 'First', models: ['alpha'] }]
+  const { requests } = await serveHermes(t, (_req, res) => json(res.writeHead(status), { providers }))
   await reloadWorker()
-  assert.deepEqual((await message({ kind: 'listModels' })).models, ['alpha', 'beta'])
-  available = false
-  assert.deepEqual((await message({ kind: 'listModels' })).models, [])
+  const request = { kind: 'listModels' }
+  assert.deepEqual((await message(request)).models, [{ id: 'alpha', provider: 'first', label: 'alpha — First' }])
+  providers = []
+  assert.deepEqual(await message(request), { kind: 'listModels', models: [] })
+  status = 404
+  const unsupported = await message(request)
+  assert.equal(unsupported.kind, 'error')
+  assert.match(unsupported.message, /does not support the model catalog/)
+  status = 503
+  const failure = await message(request)
+  assert.equal(failure.kind, 'error')
+  assert.match(failure.message, /HTTP 503/)
   config = undefined
-  assert.deepEqual((await message({ kind: 'listModels' })).models, [])
-  assert.deepEqual(requests, ['GET /v1/models', 'GET /v1/models'])
+  assert.equal((await message(request)).kind, 'error')
+  assert.deepEqual(requests, Array(4).fill('GET /api/model/options?include_unconfigured=false'))
 })

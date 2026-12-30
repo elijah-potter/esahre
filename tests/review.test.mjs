@@ -31,9 +31,11 @@ test('Every GitHub PR tab maps to the same PR without queries or fragments', () 
 test('The run request sends finished input with the selected model and effort', () => {
   const input = `Check tests.\n\n${pr}`
   assert.deepEqual(review.runRequest(input, { model: '', effort: '' }), { input })
-  assert.deepEqual(review.runRequest(input, { model: 'repo/model', effort: 'high' }), {
+  assert.deepEqual(review.runRequest(input, { model: 'manual-model', effort: '' }), { input, model: 'manual-model' })
+  assert.deepEqual(review.runRequest(input, { model: 'repo/model', provider: 'provider-a', effort: 'high' }), {
     input,
     model: 'repo/model',
+    provider: 'provider-a',
     model_options: { reasoning: { effort: 'high' } },
   })
 })
@@ -110,12 +112,16 @@ test('Previous settings can include a local Web UI permission', () => {
 })
 
 test('A review choice keeps valid values and falls back to defaults for invalid ones', () => {
-  assert.deepEqual(review.reviewChoice({ model: ' picked ', effort: 'high', speed: 'priority' }), {
-    model: 'picked',
-    effort: 'high',
-    speed: 'priority',
-  })
-  assert.deepEqual(review.reviewChoice({ model: 42, effort: 'ludicrous', speed: 'warp' }), {
+  assert.deepEqual(
+    review.reviewChoice({ model: ' picked ', provider: ' custom:local ', effort: 'high', speed: 'priority' }),
+    {
+      model: 'picked',
+      provider: 'custom:local',
+      effort: 'high',
+      speed: 'priority',
+    },
+  )
+  assert.deepEqual(review.reviewChoice({ model: 42, provider: 'provider-a', effort: 'ludicrous', speed: 'warp' }), {
     model: '',
     effort: '',
     speed: '',

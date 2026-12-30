@@ -3,6 +3,7 @@ import { batchLimit, type ReviewChoice, reviewChoice } from './review.ts'
 export type Preset = 'review' | 'diagnosis' | 'triage'
 export type PromptSettings = Partial<Record<Preset, string>>
 export type SessionInput = { seedUrl: string; input: string }
+export type ModelOption = { id: string; provider: string; label: string }
 export type ListState = 'idle' | 'queued' | 'submitting' | 'running' | 'complete' | 'failed'
 export type SessionView = { id: string; canOpen?: false } & (
   | { phase: 'complete'; text: string }
@@ -22,7 +23,7 @@ type Protocol = {
     reply: { queued: number; failed: number }
   }
   getBatchStatus: { request: { seedUrls: string[] }; reply: { states: Record<string, ListState> } }
-  listModels: { request: Record<never, never>; reply: { models: string[] } }
+  listModels: { request: Record<never, never>; reply: { models: ModelOption[] } }
   openSettings: { request: Record<never, never>; reply: Record<never, never> }
 }
 

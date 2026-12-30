@@ -41,10 +41,11 @@ export const actionsDiagnosisPrompt =
   'Diagnose the GH Actions run on the PR linked below. If a problem is discovered, offer to fix it. Describe your plan for doing so.'
 const customPrompt = (prompt?: string) => (prompt?.trim() ? prompt : '')
 
-export function runRequest(input: string, { model, effort, speed }: ReviewChoice) {
+export function runRequest(input: string, { model, provider, effort, speed }: ReviewChoice) {
   return {
     input,
     ...(model && { model }),
+    ...(model && provider && { provider }),
     ...((effort || speed) && {
       model_options: {
         ...(effort && { reasoning: { effort } }),
@@ -57,16 +58,18 @@ export function runRequest(input: string, { model, effort, speed }: ReviewChoice
 export const efforts = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
 
 /** Per-review override of the saved model, effort and speed. Empty values keep the saved default. */
-export type ReviewChoice = Pick<Settings, 'model' | 'effort' | 'speed'>
+export type ReviewChoice = Pick<Settings, 'model' | 'effort' | 'speed'> & { provider?: string }
 
 export function reviewChoice(value: unknown): ReviewChoice {
   const fields = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>
   const text = (key: string) => (typeof fields[key] === 'string' ? (fields[key] as string).trim() : '')
   const model = text('model').slice(0, 200)
+  const provider = text('provider').slice(0, 80)
   const effort = text('effort')
   const speed = text('speed')
   return {
     model,
+    ...(model && provider && { provider }),
     effort: efforts.includes(effort) ? effort : '',
     speed: Object.hasOwn(speeds, speed) ? speed : '',
   }

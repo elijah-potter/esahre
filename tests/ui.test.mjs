@@ -368,7 +368,12 @@ test('The triage toolbar applies a choice to both the first run and a rerun', as
   win.chrome = {
     runtime: {
       sendMessage: async (request) => {
-        if (request.kind === 'listModels') return { kind: request.kind, models: ++discovery === 1 ? [] : ['picked'] }
+        if (request.kind === 'listModels') {
+          discovery++
+          if (discovery === 1) return { kind: request.kind, models: [] }
+          if (discovery === 2) return { kind: 'error', message: 'Cannot reach Hermes.' }
+          return { kind: request.kind, models: [{ id: 'picked', provider: 'first', label: 'picked — First' }] }
+        }
         if (request.kind === 'listSessions') return history()
         if (request.kind === 'getPromptSettings') return promptSettings()
         starts.push(request)
@@ -384,12 +389,17 @@ test('The triage toolbar applies a choice to both the first run and a rerun', as
   await delay(0)
   assert.match(split.querySelector('[role=status]').textContent, /No models available/)
   click(arrow)
+  click(arrow)
+  await delay(0)
+  assert.match(split.querySelector('[role=status]').textContent, /Cannot reach Hermes/)
+  click(arrow)
   for (const speed of ['priority', 'normal']) {
     click(arrow)
     await delay(0)
     const [model, effort, tier] = split.querySelectorAll('select')
+    model.selectedIndex = 1
+    model.dispatchEvent(new win.Event('change'))
     for (const [select, value] of [
-      [model, 'picked'],
       [effort, 'high'],
       [tier, speed],
     ]) {
@@ -403,10 +413,10 @@ test('The triage toolbar applies a choice to both the first run and a rerun', as
       starts.at(-1).input,
       'Triage all open PRs in the repository linked below.\n\nhttps://github.com/automattic/harper/pulls',
     )
-    assert.deepEqual({ ...starts.at(-1).choice }, { model: 'picked', effort: 'high', speed })
+    assert.deepEqual({ ...starts.at(-1).choice }, { model: 'picked', provider: 'first', effort: 'high', speed })
   }
   assert.equal(starts.length, 2)
-  assert.equal(discovery, 2)
+  assert.equal(discovery, 3)
 })
 
 test('The controls require deliberate clicks, poll to completion, and open the session', async (t) => {
@@ -550,7 +560,15 @@ test('The review picker offers model, effort and speed for a single review', asy
     runtime: {
       sendMessage: async (request) => {
         requests.push(request)
-        if (request.kind === 'listModels') return { kind: request.kind, models: ['hermes-large', 'hermes-mini'] }
+        if (request.kind === 'listModels') {
+          return {
+            kind: request.kind,
+            models: [
+              { id: 'shared', provider: 'first', label: 'shared — First' },
+              { id: 'shared', provider: 'second', label: 'shared — Second' },
+            ],
+          }
+        }
         if (request.kind === 'getPromptSettings') return promptSettings({ review: '  Check tests.\nKeep this line.' })
         return request.kind === 'listSessions' ? history() : { kind: request.kind, sessionId: 'review' }
       },
@@ -566,8 +584,8 @@ test('The review picker offers model, effort and speed for a single review', asy
   assert.ok(picker)
   const [model, effort, speed] = picker.querySelectorAll('select')
   assert.deepEqual(
-    [...model.options].map((option) => option.value),
-    ['', 'hermes-large', 'hermes-mini'],
+    [...model.options].map((option) => option.textContent),
+    ['Default', 'shared — First', 'shared — Second'],
   )
   assert.deepEqual(
     [...effort.options].map((option) => option.value),
@@ -577,7 +595,7 @@ test('The review picker offers model, effort and speed for a single review', asy
     [...speed.options].map((option) => option.value),
     ['', 'normal', 'priority', 'ultrafast'],
   )
-  model.value = 'hermes-mini'
+  model.selectedIndex = 2
   model.dispatchEvent(new win.Event('change'))
   speed.value = 'priority'
   speed.dispatchEvent(new win.Event('change'))
@@ -586,12 +604,12 @@ test('The review picker offers model, effort and speed for a single review', asy
   const last = requests.find(({ kind }) => kind === 'startSession')
   assert.equal(last.input, `  Check tests.\nKeep this line.\n\n${pr}`)
   assert.equal(last.seedUrl, pr)
-  assert.deepEqual({ ...last.choice }, { model: 'hermes-mini', effort: '', speed: 'priority' })
+  assert.deepEqual({ ...last.choice }, { model: 'shared', provider: 'second', effort: '', speed: 'priority' })
   assert.equal(panels[0].querySelector('.picker'), null)
   trustedClick(toggle)
   await delay(5)
   const resetModel = panels[0].querySelector('.picker select')
-  assert.equal(resetModel.value, '')
+  assert.equal(resetModel.selectedIndex, 0)
   assert.equal(requests.filter(({ kind }) => kind === 'listModels').length, 1)
   resetModel.dispatchEvent(new win.Event('click', { bubbles: true, composed: true, cancelable: true }))
   await delay(0)

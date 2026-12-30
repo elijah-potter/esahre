@@ -113,6 +113,7 @@ async function begin(config: SavedSettings, session: SessionInput, choice?: Revi
   const id = `review-${key}`
   const options = {
     model: choice?.model || config.model,
+    provider: choice?.provider,
     effort: choice?.effort || config.effort,
     speed: choice?.speed || config.speed || '',
   }
@@ -369,8 +370,13 @@ async function handleGetPromptSettings() {
 
 async function handleListModels() {
   const { config, access } = await getApiContext()
-  const models = config && access ? await listModels(config).catch(() => []) : []
-  return reply('listModels', { models })
+  if (!config) {
+    throw new Error('Save Hermes settings before loading models.')
+  }
+  if (!access) {
+    throw new Error(accessDenied)
+  }
+  return reply('listModels', { models: await listModels(config) })
 }
 
 async function handleListSessions(request: RequestOf<'listSessions'>, url: string) {

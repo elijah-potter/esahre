@@ -120,13 +120,26 @@ test('An archive retry reuses the same session and requires an explicit archive 
   ])
 })
 
-test('Model discovery returns sorted IDs and tolerates a malformed list', async (t) => {
-  const config = await fixture(t, (_req, res) => {
+test('The model catalog keeps provider pairs and returns only picker fields', async (t) => {
+  const calls = []
+  const config = await fixture(t, (req, res) => {
+    calls.push([req.method, req.url, req.headers.authorization])
     res.end(
       JSON.stringify({
-        data: [{ id: 'zeta' }, { id: 'alpha' }, { id: '  beta  ' }, { name: 'no id' }, null, 'text'],
+        providers: [
+          { slug: 'second', name: 'Second', models: ['shared', null], pricing: { shared: 2 } },
+          { slug: 'first', name: 'First', models: ['shared', ' alpha ', 'shared', {}] },
+          { slug: 'inactive', authenticated: false, models: ['hidden'] },
+          { name: 'No ID', models: ['hidden'] },
+          null,
+        ],
       }),
     )
   })
-  assert.deepEqual(await client.listModels(config), ['alpha', 'beta', 'zeta'])
+  assert.deepEqual(await client.listModels(config), [
+    { id: 'alpha', provider: 'first', label: 'alpha — First' },
+    { id: 'shared', provider: 'first', label: 'shared — First' },
+    { id: 'shared', provider: 'second', label: 'shared — Second' },
+  ])
+  assert.deepEqual(calls, [['GET', '/p/work/api/model/options?include_unconfigured=false', 'Bearer test-only']])
 })

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Sparkles from '@lucide/svelte/icons/sparkles'
+  import type { ModelOption } from '../protocol.ts'
   import { efforts, type ReviewChoice, speeds } from '../review.ts'
   import { listModels } from './ProtocolClient.ts'
 
@@ -19,7 +20,9 @@
 
   const choice = $state<ReviewChoice>({ ...defaults })
   let open = $state(false)
-  let models = $state<string[]>([])
+  let models = $state.raw<ModelOption[]>([])
+  let selectedModel = $state.raw<ModelOption | null>(null)
+  let modelError = $state('')
   let loading = $state(false)
   let group = $state<HTMLDivElement>()
   let arrow = $state<HTMLButtonElement>()
@@ -44,10 +47,11 @@
   async function fetchModels() {
     if (loading || models.length) return
     loading = true
+    modelError = ''
     try {
       models = await listModels()
-    } catch {
-      models = []
+    } catch (error) {
+      modelError = error instanceof Error ? error.message : 'Could not load Hermes models.'
     } finally {
       loading = false
     }
@@ -59,7 +63,9 @@
   }
 
   function submit() {
-    onsubmit({ ...choice })
+    const model = selectedModel
+    onsubmit({ ...choice, ...(model && { model: model.id, provider: model.provider }) })
+    selectedModel = null
     Object.assign(choice, defaults)
     open = false
   }
@@ -100,15 +106,17 @@
       <h3 class="picker-title">Review options</h3>
       <label>
         Model
-        <select bind:value={choice.model}>
-          <option value="">Default</option>
-          {#each models as model (model)}
-            <option value={model}>{model}</option>
+        <select bind:value={selectedModel}>
+          <option value={null}>Default</option>
+          {#each models as model}
+            <option value={model}>{model.label}</option>
           {/each}
         </select>
       </label>
       {#if !models.length}
-        <span role="status">{loading ? 'Loading models…' : 'No models available. Using the saved default.'}</span>
+        <span role="status"
+          >{loading ? 'Loading models…' : modelError || 'No models available. Using the saved default.'}</span
+        >
       {/if}
       <label>
         Effort

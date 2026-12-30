@@ -1,4 +1,5 @@
-import { runRequest, type Settings } from '../review.ts'
+import type { ModelOption } from '../protocol.ts'
+import { type ReviewChoice, runRequest, type Settings } from '../review.ts'
 
 /** Only the final answer, not tool calls or reasoning, may leave the worker. */
 export type Progress =
@@ -63,19 +64,42 @@ export async function prepareArchivedSession(config: Settings, id: string): Prom
   }
 }
 
-/** Model IDs offered by the Hermes API, sorted for a stable picker list. */
-export async function listModels(config: Settings): Promise<string[]> {
-  const data = await request(config, '/v1/models', { method: 'GET' })
-  const models = Array.isArray(data.data) ? data.data : []
-  const ids = models.flatMap((model) => {
-    const id = typeof model?.id === 'string' ? model.id.trim() : ''
-    return id ? [id] : []
+function providerModels(value: unknown): ModelOption[] {
+  if (!value || typeof value !== 'object') return []
+  const { slug, name, models, authenticated } = value as Record<string, unknown>
+  if (authenticated === false || typeof slug !== 'string' || !slug.trim() || !Array.isArray(models)) return []
+  const provider = slug.trim()
+  const providerName = typeof name === 'string' && name.trim() ? name.trim() : provider
+  return models.flatMap((value: unknown) => {
+    const id = typeof value === 'string' ? value.trim() : ''
+    return id ? [{ id, provider, label: `${id} — ${providerName}` }] : []
   })
-  return [...new Set(ids)].sort()
+}
+
+export async function listModels(config: Settings): Promise<ModelOption[]> {
+  const data = await request(config, '/api/model/options?include_unconfigured=false', { method: 'GET' }).catch(
+    (error: unknown) => {
+      if (error instanceof Error && 'status' in error && error.status === 404) {
+        throw new Error(
+          'This Hermes server does not support the model catalog. Update Hermes or set a Model ID in Settings.',
+        )
+      }
+      throw error
+    },
+  )
+  if (!Array.isArray(data.providers)) throw new Error('Hermes returned an invalid model catalog.')
+  const options = data.providers.flatMap(providerModels)
+  const unique = new Map(options.map((option) => [JSON.stringify([option.provider, option.id]), option]))
+  return [...unique.values()].sort((left, right) => left.label.localeCompare(right.label))
 }
 
 /** A retry after a lost response must use the same admission key. */
-export async function startRun(config: Settings, input: string, key: string, sessionId?: string): Promise<string> {
+export async function startRun(
+  config: Settings & ReviewChoice,
+  input: string,
+  key: string,
+  sessionId?: string,
+): Promise<string> {
   const result = await request(config, '/v1/runs', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
