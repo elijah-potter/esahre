@@ -1,4 +1,5 @@
 import {
+  type BatchResult,
   isBusy,
   type ListState,
   parseRequest,
@@ -24,10 +25,8 @@ import { listModels, prepareArchivedSession, readRun, readSession, readSessionSt
 
 type RequestTab = SourceTab & { url?: string }
 type SessionRecord = { seedUrl: string | null; runId: string | null; startedAt?: number }
-type Pending = { scope: string; url: string; startedAt?: number } & (
-  | { queued: true; key: string; input: string; options: ReviewChoice }
-  | { queued: false; failure?: string }
-)
+type Pending = { scope: string; url: string; startedAt?: number; failure?: string; notSubmitted?: true }
+type StoredPending = Pending & { queued?: boolean }
 type Legacy =
   | { phase: 'complete'; session: string }
   | { phase: 'running'; runId: string }
@@ -43,7 +42,7 @@ const diagnosisPrefix = 'diagnosis:'
 const alarmName = (id: string) => `${sessionPrefix}${id}`
 const pendingKey = (id: string) => `${pendingPrefix}${id}`
 const uncertainSubmission = 'Submission could not be confirmed. Check Hermes before starting a new run.'
-const unstartedSubmission = 'This queued session did not start. Start a new session.'
+const unstartedSubmission = 'Not submitted. Start a new session if the review is still needed.'
 const lockSession = <T>(id: string, fn: () => Promise<T>) => navigator.locks.request(alarmName(id), fn)
 const lockPage = <T>(url: string, fn: () => Promise<T>) => navigator.locks.request(`page:${url}`, fn)
 const missingSettings = 'Save Hermes settings before starting a session.'
@@ -87,58 +86,67 @@ function pageSessions(data: Record<string, unknown>, target: string, scope: stri
 
 const savePending = (id: string, pending: Pending) => local.set({ [pendingKey(id)]: pending })
 
-async function submit(config: SavedSettings, id: string, pending: Extract<Pending, { queued: true }>) {
-  const { scope, url, options, key, input } = pending
-  const started = { scope, url, queued: false } as const
-  await savePending(id, started)
-  const prepared =
-    typeof input === 'string' ? await prepareArchivedSession(config, id).catch(errorText) : unstartedSubmission
-  if (typeof prepared === 'string') {
-    await savePending(id, { ...started, failure: prepared })
-    await chrome.alarms.clear(alarmName(id))
-    return
+const retirePending = (id: string, { scope, url }: StoredPending) => savePending(id, { scope, url, notSubmitted: true })
+
+function pendingStatus(pending: StoredPending) {
+  if (pending.notSubmitted || pending.queued) {
+    return { phase: 'notSubmitted', message: unstartedSubmission } as const
   }
-  try {
-    const runId = await startRun({ ...config, ...options }, input, key, id)
-    await saveSession(id, { seedUrl: seedUrl(url), runId, ...startTime(prepared) })
-  } catch (error) {
-    const rejected = error instanceof Error && 'status' in error && (error.status === 400 || error.status === 409)
-    if (rejected || prepared !== undefined) {
-      await savePending(id, { ...started, ...startTime(prepared), ...(rejected && { failure: errorText(error) }) })
-    }
-    await chrome.alarms.clear(alarmName(id))
-    return
-  }
-  await local.remove(pendingKey(id))
+  return pending.failure
+    ? ({ phase: 'failed', message: pending.failure } as const)
+    : ({ phase: 'unconfirmed', message: uncertainSubmission } as const)
 }
 
-async function begin(config: SavedSettings, session: SessionInput, choice?: ReviewChoice, batchIndex?: number) {
-  const key = crypto.randomUUID()
-  const id = `review-${key}`
-  const options = {
-    model: choice?.model || config.model,
-    provider: choice?.provider,
-    effort: choice?.effort || config.effort,
-    speed: choice?.speed || config.speed || '',
+async function submit(
+  config: SavedSettings,
+  id: string,
+  key: string,
+  session: SessionInput,
+  choice?: ReviewChoice,
+): Promise<Exclude<keyof BatchResult, 'skipped'>> {
+  const pending = { scope: config.scope, url: session.seedUrl }
+  const prepared = await prepareArchivedSession(config, id).catch(errorText)
+  if (typeof prepared === 'string') {
+    await savePending(id, { ...pending, failure: prepared })
+    return 'failed'
   }
-  const pending = {
-    scope: config.scope,
-    key,
-    url: session.seedUrl,
-    input: session.input,
-    options,
-    queued: true,
-  } as const
-  await lockSession(id, async () => {
-    const delayInMinutes = batchIndex === undefined ? polling.periodInMinutes : (1 + 2 * batchIndex) / 60
-    await chrome.alarms.create(alarmName(id), { ...polling, delayInMinutes })
-    if (batchIndex === undefined) {
-      await submit(config, id, pending)
-    } else {
-      await savePending(id, pending)
+  const attempt = { ...pending, ...startTime(prepared) }
+  await savePending(id, attempt)
+  try {
+    const runId = await startRun(
+      {
+        ...config,
+        model: choice?.model || config.model,
+        provider: choice?.provider,
+        effort: choice?.effort || config.effort,
+        speed: choice?.speed || config.speed || '',
+      },
+      session.input,
+      key,
+      id,
+    )
+    await saveSession(id, { seedUrl: seedUrl(session.seedUrl), runId, ...startTime(prepared) })
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      'status' in error &&
+      typeof error.status === 'number' &&
+      [400, 401, 403, 404, 409, 422, 429].includes(error.status)
+    ) {
+      await savePending(id, { ...attempt, failure: errorText(error) })
+      return 'failed'
     }
-  })
-  return id
+    return 'unconfirmed'
+  }
+  await Promise.allSettled([local.remove(pendingKey(id)), chrome.alarms.create(alarmName(id), polling)])
+  return 'accepted'
+}
+
+async function begin(config: SavedSettings, session: SessionInput, choice?: ReviewChoice) {
+  const key = crypto.randomUUID()
+  const sessionId = `review-${key}`
+  const outcome = await lockSession(sessionId, () => submit(config, sessionId, key, session, choice))
+  return { sessionId, outcome }
 }
 
 async function readOutcome(config: SavedSettings, id: string, target: string | null): Promise<SessionView> {
@@ -220,18 +228,12 @@ async function sessionView(config: SavedSettings, id: string): Promise<SessionVi
         : await readOutcome(config, id, record.seedUrl)
       return withSessionStart(config, view, view.id === id ? record.startedAt : undefined)
     }
-    const pending = data[key] as Pending | undefined
+    const pending = data[key] as StoredPending | undefined
     if (pending?.scope === config.scope) {
       if (pending.queued) {
-        return { id, phase: 'queued', message: 'Queued…' }
+        await retirePending(id, pending)
       }
-      return {
-        id,
-        phase: 'failed',
-        message: pending.failure ?? uncertainSubmission,
-        canOpen: false,
-        ...startTime(pending.startedAt),
-      }
+      return { id, ...pendingStatus(pending), canOpen: false, ...startTime(pending.startedAt) }
     }
   })
 }
@@ -274,8 +276,11 @@ async function migrateLegacy(config: SavedSettings, name: string): Promise<boole
       }
     })
   } else if (state.phase === 'queued' || state.phase === 'submitting') {
-    const failure = state.phase === 'queued' ? unstartedSubmission : undefined
-    await savePending(`legacy-${state.key}`, { scope: config.scope, url, queued: false, failure })
+    await savePending(`legacy-${state.key}`, {
+      scope: config.scope,
+      url,
+      ...(state.phase === 'queued' && { notSubmitted: true }),
+    })
   }
   await local.remove(key)
   await chrome.alarms.clear(name)
@@ -297,9 +302,9 @@ async function batchState(config: SavedSettings, url: string): Promise<ListState
   const states = await Promise.all(
     pageSessions(data, target, config.scope).map(async (id): Promise<ListState> => {
       const record = sessionRecord(data[id])
-      const pending = data[pendingKey(id)] as Pending | undefined
+      const pending = data[pendingKey(id)] as StoredPending | undefined
       if (!record && pending) {
-        return pending.queued ? 'queued' : 'failed'
+        return pendingStatus(pending).phase
       }
       if (!record?.runId) {
         return 'complete'
@@ -324,17 +329,11 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
         const key = pendingKey(id)
         const data = await local.get([id, key])
         const record = sessionRecord(data[id])
-        const pending = data[key] as Pending | undefined
-        if (pending?.scope === config.scope) {
-          if (record) {
-            await local.remove(key)
-          } else if (pending.queued) {
-            await submit(config, id, pending)
-            return
-          } else {
-            await chrome.alarms.clear(name)
-            return
-          }
+        const pending = data[key] as StoredPending | undefined
+        if (record && pending) {
+          await local.remove(key)
+        } else if (pending?.queued) {
+          await retirePending(id, pending)
         }
         if (record?.runId) {
           const view = await poll(config, id, record, record.runId)
@@ -345,9 +344,7 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
             return
           }
         }
-        if (!pending || record) {
-          await chrome.alarms.clear(name)
-        }
+        await chrome.alarms.clear(name)
       })
       return
     }
@@ -448,7 +445,7 @@ async function handleStartSession(request: RequestOf<'startSession'>, url: strin
     return
   }
   const config = await requireApiConfig()
-  const sessionId = await lockPage(target, () => begin(config, request, request.choice))
+  const { sessionId } = await lockPage(target, () => begin(config, request, request.choice))
   return reply(request.kind, { sessionId })
 }
 
@@ -483,21 +480,17 @@ async function handleStartBatch(request: RequestOf<'startBatch'>, url: string) {
   }
   const config = await requireApiConfig()
   const items = new Map(request.items.map((item) => [item.seedUrl.toLowerCase(), item]))
-  const results = await Promise.allSettled(
-    [...items.values()].map((item, index) =>
-      lockPage(item.seedUrl.toLowerCase(), async () => {
-        if (isBusy(await batchState(config, item.seedUrl))) {
-          return false
-        }
-        await begin(config, item, request.choice, index)
-        return true
-      }),
-    ),
-  )
-  return reply(request.kind, {
-    queued: results.filter((result) => result.status === 'fulfilled' && result.value).length,
-    failed: results.filter((result) => result.status === 'rejected').length,
-  })
+  const result: BatchResult = { accepted: 0, failed: 0, unconfirmed: 0, skipped: 0 }
+  for (const [target, item] of items) {
+    const outcome = await lockPage(target, async () => {
+      if (isBusy(await batchState(config, target))) {
+        return 'skipped'
+      }
+      return (await begin(config, item, request.choice)).outcome
+    }).catch(() => 'failed' as const)
+    result[outcome]++
+  }
+  return reply(request.kind, result)
 }
 
 async function handleGetBatchStatus(request: RequestOf<'getBatchStatus'>, url: string) {

@@ -18,26 +18,21 @@ async function request(config: Settings, path: string, init: RequestInit, expect
   }).catch(() => {
     throw new Error('Cannot reach Hermes. Check the API address and connection.')
   })
-  if (res.status === 401) throw new Error('Check the API server key in Settings. Do not use a model provider key.')
+  const httpError = (message: string) => Object.assign(new Error(message), { status: res.status })
+  if (res.status === 401) throw httpError('Check the API server key in Settings. Do not use a model provider key.')
   if (res.status === 403)
-    throw new Error('Add the exact origin from Settings to API_SERVER_CORS_ORIGINS and restart the Hermes API server.')
+    throw httpError('Add the exact origin from Settings to API_SERVER_CORS_ORIGINS and restart the Hermes API server.')
   if (res.status === 404 && expected === 'expired-run') return { status: 'expired' } as Record<string, unknown>
   if (res.status === 400 && path === '/v1/runs')
-    throw Object.assign(
-      new Error('Hermes rejected the request. Check the model, thinking effort and speed in Settings.'),
-      {
-        status: res.status,
-      },
-    )
+    throw httpError('Hermes rejected the request. Check the model, thinking effort and speed in Settings.')
+  if (res.status === 429 && path === '/v1/runs') throw httpError('Hermes rejected the request: too many requests.')
   const data: unknown = await res.json().catch(() => null)
   if (!res.ok) {
     if (res.status === 409 && expected === 'session-exists' && data && typeof data === 'object' && 'error' in data) {
       const { error } = data
       if (error && typeof error === 'object' && 'code' in error && error.code === 'session_exists') return {}
     }
-    throw Object.assign(new Error(`Hermes returned HTTP ${res.status}. Check the API address or try again.`), {
-      status: res.status,
-    })
+    throw httpError(`Hermes returned HTTP ${res.status}. Check the API address or try again.`)
   }
   if (!data || typeof data !== 'object') throw new Error('Invalid response. Check the Hermes API address.')
   return data as Record<string, unknown>
@@ -105,7 +100,6 @@ export async function listModels(config: Settings): Promise<ModelOption[]> {
   return [...unique.values()].sort((left, right) => left.label.localeCompare(right.label))
 }
 
-/** A retry after a lost response must use the same admission key. */
 export async function startRun(
   config: Settings & ReviewChoice,
   input: string,
@@ -140,10 +134,11 @@ export async function readRun(config: Settings, id: string): Promise<Progress> {
     case 'waiting_for_approval':
       return { phase: 'running', message: 'Waiting for approval. Approve or reject the request in Hermes.' }
     case 'queued':
+      return { phase: 'running', message: 'Accepted by Hermes; waiting to start.' }
     case 'started':
     case 'running':
     case 'stopping':
-      return { phase: 'running', message: run.status === 'queued' ? 'Queued…' : 'Hermes is working…' }
+      return { phase: 'running', message: 'Hermes is working…' }
     case 'expired':
       return { phase: 'failed', message: 'Run status expired. Check the session in Hermes.', expired: true }
     case 'interrupted':

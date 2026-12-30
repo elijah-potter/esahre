@@ -15,7 +15,7 @@
   const count = $derived(controls.count)
   const disabled = $derived(controls.busy || !count || count > batchLimit)
   const note = $derived.by(() => {
-    if (controls.busy) return 'Queueing reviews…'
+    if (controls.busy) return 'Submitting reviews…'
     if (controls.message) return controls.message
     if (count > batchLimit) return `Select up to ${batchLimit} PRs.`
     if (count) return `${count} selected`

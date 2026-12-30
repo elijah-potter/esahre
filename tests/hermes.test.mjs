@@ -75,7 +75,10 @@ test('Status checks distinguish pending approvals, terminal failures, and incomp
     const status = req.url.split('/').at(-1)
     res.end(JSON.stringify({ status, run_id: status, output: 'not a completed session' }))
   })
-  assert.equal((await client.readRun(config, 'queued')).phase, 'running')
+  assert.deepEqual(await client.readRun(config, 'queued'), {
+    phase: 'running',
+    message: 'Accepted by Hermes; waiting to start.',
+  })
   assert.match((await client.readRun(config, 'waiting_for_approval')).message, /approval/i)
   assert.equal((await client.readRun(config, 'unknown')).phase, 'running')
   for (const state of ['failed', 'cancelled', 'completed', 'unrecognized']) {

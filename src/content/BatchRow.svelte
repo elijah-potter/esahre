@@ -13,11 +13,12 @@
 
   const labels: Record<ListState, string> = {
     idle: '',
-    queued: 'Queued',
-    submitting: 'Check status',
-    running: 'Hermes is working',
+    submitting: 'Submitting',
+    running: 'Active in Hermes',
     complete: 'Session ready',
     failed: 'Session failed',
+    unconfirmed: 'Submission unconfirmed',
+    notSubmitted: 'Not submitted',
   }
 </script>
 

@@ -4,7 +4,7 @@ import { isBusy, type ListState, type SessionView } from '../protocol.ts'
 import { batchLimit, prListRepo, prUrl, type ReviewChoice } from '../review.ts'
 import BatchRow from './BatchRow.svelte'
 import BatchToolbar from './BatchToolbar.svelte'
-import { getBatchStatus, listSessions, startBatch } from './ProtocolClient.ts'
+import { batchSummary, getBatchStatus, listSessions, startBatch } from './ProtocolClient.ts'
 import { mountPanel, shadow } from './panel.ts'
 
 const titleLinks = 'a[data-testid="listitem-title-link"], .js-issue-row a[id$="_link"]'
@@ -111,14 +111,13 @@ function mountList(repo: string, anchor: Element) {
     controls.busy = true
     revision++
     try {
-      const { queued, failed } = await startBatch(prs, choice)
+      const result = await startBatch(prs, choice)
       if (!isCurrent()) return
       const requested = new Set(prs)
       for (const { pr, row } of rows.values()) if (requested.has(pr)) row.checked = false
-      const result = queued ? `${queued} queued. Results appear on each PR.` : 'No new reviews were queued.'
-      controls.message = failed ? `${result} ${failed} could not be queued.` : result
+      controls.message = batchSummary(result)
     } catch (error) {
-      if (isCurrent()) controls.message = error instanceof Error ? error.message : 'Could not queue reviews.'
+      if (isCurrent()) controls.message = error instanceof Error ? error.message : 'Could not submit reviews.'
     } finally {
       controls.busy = false
       poll()

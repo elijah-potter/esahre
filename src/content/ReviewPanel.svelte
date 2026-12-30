@@ -31,11 +31,12 @@
   )
   const startDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
   const triageStatus = {
-    queued: 'Queued',
-    submitting: 'Starting',
+    submitting: 'Submitting',
     running: 'In progress',
     complete: 'Complete',
     failed: 'Failed',
+    unconfirmed: 'Submission unconfirmed',
+    notSubmitted: 'Not submitted',
     unavailable: 'Unavailable',
   }
   const message = (error: unknown) => (error instanceof Error ? error.message : 'Hermes request failed.')
@@ -112,7 +113,7 @@
       Diagnose Actions
     </button>
   {/if}
-  {#if note || sessions.some(({ phase }) => phase === 'failed' || phase === 'unavailable')}
+  {#if note || sessions.some(({ phase }) => phase === 'failed' || phase === 'unavailable' || phase === 'unconfirmed')}
     <button
       type="button"
       class="settings"
@@ -130,14 +131,14 @@
   {#if session.phase === 'complete'}
     <article aria-label={host.ariaLabel} {@attach renderAnswer(session.text)}></article>
   {:else}
-    <span role="status" class={session.phase === 'failed' || session.phase === 'unavailable' ? 'error' : ''}>
+    <span role="status" class={isBusy(session.phase) ? '' : 'error'}>
       {session.message}
     </span>
   {/if}
 {/snippet}
 
 {#snippet openSessionButton(session: SessionView)}
-  {#if session.canOpen !== false && session.phase !== 'queued' && session.phase !== 'submitting'}
+  {#if session.canOpen !== false && session.phase !== 'submitting'}
     <button type="button" class="open" onclick={(event) => event.isTrusted && open(session.id)}>Open session</button>
   {/if}
 {/snippet}

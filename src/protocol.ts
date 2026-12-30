@@ -4,10 +4,12 @@ export type Preset = 'review' | 'diagnosis' | 'triage'
 export type PromptSettings = Partial<Record<Preset, string>>
 export type SessionInput = { seedUrl: string; input: string }
 export type ModelOption = { id: string; provider: string; label: string }
-export type ListState = 'idle' | 'queued' | 'submitting' | 'running' | 'complete' | 'failed'
+type FailedState = 'failed' | 'unconfirmed' | 'notSubmitted'
+export type ListState = 'idle' | 'submitting' | 'running' | 'complete' | FailedState
+export type BatchResult = { accepted: number; failed: number; unconfirmed: number; skipped: number }
 export type SessionView = { id: string; canOpen?: false; startedAt?: number } & (
   | { phase: 'complete'; text: string }
-  | { phase: 'queued' | 'submitting' | 'running' | 'failed' | 'unavailable'; message: string }
+  | { phase: 'submitting' | 'running' | 'unavailable' | FailedState; message: string }
 )
 
 type Protocol = {
@@ -20,7 +22,7 @@ type Protocol = {
   openSession: { request: { sessionId: string }; reply: Record<never, never> }
   startBatch: {
     request: { items: SessionInput[]; choice?: ReviewChoice }
-    reply: { queued: number; failed: number }
+    reply: BatchResult
   }
   getBatchStatus: { request: { seedUrls: string[] }; reply: { states: Record<string, ListState> } }
   listModels: { request: Record<never, never>; reply: { models: ModelOption[] } }
@@ -35,8 +37,7 @@ export type Reply = { [K in Kind]: ReplyOf<K> }[Kind] | { kind: 'error'; message
 
 export const reply = <K extends Kind>(kind: K, fields: Protocol[K]['reply']): ReplyOf<K> => ({ kind, ...fields })
 
-export const isBusy = (phase: SessionView['phase'] | ListState) =>
-  phase === 'queued' || phase === 'submitting' || phase === 'running'
+export const isBusy = (phase: SessionView['phase'] | ListState) => phase === 'submitting' || phase === 'running'
 
 function parseSessionInput(value: unknown): SessionInput | undefined {
   if (!value || typeof value !== 'object') return

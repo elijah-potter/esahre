@@ -201,9 +201,9 @@ test('A lost admission is not replayed and a new request gets a new run', async 
   await reloadWorker()
   await onAlarm({ name: `session:${sessionId}` })
   const [view] = (await list()).sessions
-  assert.equal(view.phase, 'failed')
+  assert.equal(view.phase, 'unconfirmed')
   assert.match(view.message, /Submission could not be confirmed/)
-  assert.equal((await batch('getBatchStatus', [pr])).states[pr], 'failed')
+  assert.equal((await batch('getBatchStatus', [pr])).states[pr], 'unconfirmed')
   assert.equal(posts.length, 1)
   const next = await start()
   assert.notEqual(next.sessionId, sessionId)
@@ -322,32 +322,34 @@ test('Session start times come from Hermes and a triage keeps its original answe
   assert.equal(requests.filter((request) => request === 'GET /api/sessions/older').length, 1)
 })
 
-test('Batch validates the repository and limit, then queues each seed once while it is busy', async () => {
+test('Batch validates the repository and limit, then submits each unique PR and skips active runs', async (t) => {
+  const { posts } = await serveHermes(t, (req, res, attempts) =>
+    json(res, req.method === 'POST' ? { run_id: `job-${attempts.length}` } : { status: 'running' }),
+  )
   await reloadWorker()
   const prs = Array.from({ length: 25 }, (_, i) => pr + i)
   assert.equal(await batch('startBatch', [...prs, pr]), null)
   assert.equal(await batch('startBatch', [pr, pr.replace('harper', 'other')]), null)
   assert.deepEqual((await batch('getBatchStatus', [pr])).states, { [pr]: 'idle' })
-  assert.equal((await batch('startBatch', [pr, seed])).queued, 1)
-  assert.equal((await batch('startBatch', prs)).queued, 25)
-  assert.equal((await batch('startBatch', prs)).queued, 0)
+  assert.equal((await batch('startBatch', [pr, seed])).accepted, 1)
+  assert.equal((await batch('startBatch', prs)).accepted, 25)
+  assert.equal((await batch('startBatch', prs)).skipped, 25)
+  assert.equal(posts.length, 26)
   assert.equal(alarms.size, 26)
 })
 
-test('A batch can review a PR again and each queued request retains its original options after restart', async (t) => {
+test('A batch submits the selected options and can review the PR again after completion', async (t) => {
   let running = true
   const { posts, transcripts } = await serveHermes(t, (req, res, attempts) => {
-    if (req.method === 'POST') return json(res, { run_id: 'job' })
+    if (req.method === 'POST') return json(res, { run_id: `job-${attempts.length}` })
     return json(res, running ? { status: 'running' } : completed(attempts[0].body.session_id, 'Ready'))
   })
   await reloadWorker()
   const choice = { model: 'original', provider: 'custom:local', effort: 'low', speed: 'priority' }
-  assert.equal((await batch('startBatch', [pr], choice, 'Check tests.')).queued, 1)
-  assert.equal((await list()).sessions[0].phase, 'queued')
-  assert.equal(posts.length, 0)
-  config = { ...config, prompt: 'Changed prompt', model: 'changed', effort: 'high', speed: 'normal' }
+  assert.equal((await batch('startBatch', [pr], choice, 'Check tests.')).accepted, 1)
+  assert.equal(posts.length, 1)
   await reloadWorker()
-  await tick()
+  assert.equal((await list()).sessions[0].phase, 'running')
   const { session_id: id, ...input } = posts[0].body
   assert.deepEqual(input, {
     input: `Check tests.\n\n${pr}`,
@@ -355,15 +357,16 @@ test('A batch can review a PR again and each queued request retains its original
     provider: 'custom:local',
     model_options: { reasoning: { effort: 'low' }, service_tier: 'priority' },
   })
-  assert.equal((await batch('startBatch', [pr])).queued, 0)
+  assert.equal((await batch('startBatch', [pr])).skipped, 1)
   running = false
   transcripts.set(id, answer('Ready'))
   await tick()
   assert.equal((await batch('getBatchStatus', [pr])).states[pr], 'complete')
-  assert.equal((await batch('startBatch', [pr])).queued, 1)
+  running = true
+  assert.equal((await batch('startBatch', [pr])).accepted, 1)
   assert.deepEqual(
     (await list()).sessions.map(({ phase }) => phase),
-    ['queued', 'complete'],
+    ['running', 'complete'],
   )
 })
 
@@ -400,47 +403,61 @@ test('Legacy queued and uncertain submissions never start from status checks or 
   store[`A:${queued}`] = { phase: 'queued', key: 'old-queue' }
   for (const name of [seed, diagnosis, queued]) alarms.set(name, { name })
   await tick()
-  assert.equal((await batch('getBatchStatus', [queued])).states[queued], 'failed')
+  assert.equal((await batch('getBatchStatus', [queued])).states[queued], 'notSubmitted')
   await reloadWorker()
   const { sessions, legacyActive } = await list()
   assert.equal(legacyActive, undefined)
   assert.deepEqual(
     sessions.map(({ phase }) => phase),
-    ['failed', 'failed'],
+    ['unconfirmed', 'unconfirmed'],
   )
   assert.ok(sessions.every(({ message }) => message.includes('Submission could not be confirmed')))
-  assert.match((await list(queued, queued)).sessions[0].message, /did not start/)
+  assert.match((await list(queued, queued)).sessions[0].message, /Not submitted/)
   assert.equal(alarms.size, 0)
   assert.deepEqual(requests, [])
 })
 
-test('An old batch item without finished input does not start a run', async (t) => {
+test('An old batch item with a saved prompt is retired without submission', async (t) => {
   const { requests } = await serveHermes(t)
-  await reloadWorker()
-  store['pending:old-batch'] = { scope: config.scope, url: pr, queued: true, options: { prompt: 'Old prompt' } }
+  store['pending:old-batch'] = { scope: config.scope, url: pr, queued: true, input: 'Old prompt', key: 'old' }
   alarms.set('session:old-batch', { name: 'session:old-batch' })
+  await reloadWorker()
   await tick()
-  const [view] = (await list()).sessions
-  assert.equal(view.phase, 'failed')
-  assert.match(view.message, /did not start/)
+  assert.equal((await list()).sessions[0].phase, 'notSubmitted')
+  assert.deepEqual(store['pending:old-batch'], { scope: config.scope, url: pr, notSubmitted: true })
   assert.deepEqual(requests, [])
   assert.equal(alarms.size, 0)
 })
 
-test('A batch alarm submits each selected PR at most once, even if Hermes does not respond', async (t) => {
-  const { posts } = await serveHermes(t, (_req, res) => res.destroy())
+test('A batch reports acceptance, rejection and lost responses without replaying any submission', async (t) => {
+  const urls = [pr, `${pr}2`, `${pr}3`]
+  const { posts } = await serveHermes(t, (req, res, attempts) => {
+    if (req.method !== 'POST') return json(res, { status: 'running' })
+    if (attempts.length === 1) return json(res, { run_id: 'accepted-run' })
+    if (attempts.length === 2) return json(res.writeHead(429), {})
+    return res.destroy()
+  })
   await reloadWorker()
-  assert.equal((await batch('startBatch', [pr, `${pr}2`])).queued, 2)
-  const scheduled = [...alarms.values()]
-  await Promise.all(scheduled.map(onAlarm))
-  await reloadWorker()
-  await Promise.all(scheduled.map(onAlarm))
+  assert.deepEqual(await batch('startBatch', urls), {
+    kind: 'startBatch',
+    accepted: 1,
+    failed: 1,
+    unconfirmed: 1,
+    skipped: 0,
+  })
   assert.deepEqual(
-    posts.map(({ body }) => `session:${body.session_id}`).sort(),
-    scheduled.map(({ name }) => name).sort(),
+    posts.map(({ body }) => body.input.split('\n').at(-1)),
+    urls,
   )
-  assert.equal((await batch('getBatchStatus', [pr])).states[pr], 'failed')
-  assert.equal(alarms.size, 0)
+  assert.deepEqual([...alarms.keys()], [`session:${posts[0].body.session_id}`])
+  await reloadWorker()
+  await Promise.all(posts.map(({ body }) => onAlarm({ name: `session:${body.session_id}` })))
+  assert.equal(posts.length, 3)
+  assert.deepEqual((await batch('getBatchStatus', urls)).states, {
+    [urls[0]]: 'running',
+    [urls[1]]: 'failed',
+    [urls[2]]: 'unconfirmed',
+  })
 })
 
 test('Local Hermes opens the saved session directly in Split View', async () => {

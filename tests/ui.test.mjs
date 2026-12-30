@@ -259,7 +259,7 @@ test('A Markdown fence around an entire review does not hide formatted text or c
   assert.equal(result.querySelector('code').textContent, 'const')
 })
 
-test('The PR list can queue completed rows and disables rows with queued work', async (t) => {
+test('The PR list can submit completed rows and disables rows with active runs', async (t) => {
   const states = { [pr]: 'idle', [`${pr}1`]: 'complete' }
   const links = Object.keys(states).map(
     (url) => `<li><a data-testid="listitem-title-link" href="${url}">Title</a></li>`,
@@ -274,8 +274,8 @@ test('The PR list can queue completed rows and disables rows with queued work', 
         if (kind === 'getPromptSettings') return promptSettings({ review: 'Check batch tests.' })
         if (kind === 'startBatch') {
           starts.push([...items].map((item) => ({ ...item })))
-          states[`${pr}1`] = 'queued'
-          return { kind, queued: 1, failed: 0 }
+          states[`${pr}1`] = 'running'
+          return { kind, accepted: 1, failed: 0, unconfirmed: 0, skipped: 0 }
         }
         return kind === 'listSessions' ? history() : { kind, states }
       },
@@ -296,7 +296,7 @@ test('The PR list can queue completed rows and disables rows with queued work', 
   assert.deepEqual(starts, [[{ seedUrl: `${pr}1`, input: `Check batch tests.\n\n${pr}1` }]])
   assert.ok(element.disabled && saved.querySelector('input').disabled)
   assert.ok(!first.querySelector('input').disabled)
-  assert.match(controls.querySelector('[role=status]').textContent, /1 queued/)
+  assert.match(controls.querySelector('[role=status]').textContent, /Accepted by Hermes: 1/)
 })
 
 test('Triage starts once from an empty filtered PR list and restores its result on return', async (t) => {

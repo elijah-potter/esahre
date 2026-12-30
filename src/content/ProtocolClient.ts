@@ -1,4 +1,4 @@
-import type { Kind, Preset, PromptSettings, ReplyOf, RequestOf } from '../protocol.ts'
+import type { BatchResult, Kind, Preset, PromptSettings, ReplyOf, RequestOf } from '../protocol.ts'
 import { actionsDiagnosisPrompt, defaultReviewPrompt, defaultTriagePrompt, type ReviewChoice } from '../review.ts'
 
 const defaultPrompts = { review: defaultReviewPrompt, diagnosis: actionsDiagnosisPrompt, triage: defaultTriagePrompt }
@@ -31,6 +31,17 @@ export async function startBatch(seedUrls: string[], choice?: ReviewChoice) {
   const prompts = await getPromptSettings()
   const items = seedUrls.map((url) => sessionInput(prompts, 'review', url))
   return send({ kind: 'startBatch', items, choice })
+}
+
+export function batchSummary({ accepted, failed, unconfirmed, skipped }: BatchResult): string {
+  return [
+    `Accepted by Hermes: ${accepted}.`,
+    failed && `Not accepted: ${failed}.`,
+    unconfirmed && `Unconfirmed: ${unconfirmed}. Check Hermes before submitting again.`,
+    skipped && `Already active: ${skipped}.`,
+  ]
+    .filter(Boolean)
+    .join(' ')
 }
 
 export const getBatchStatus = async (seedUrls: string[]) => (await send({ kind: 'getBatchStatus', seedUrls })).states
