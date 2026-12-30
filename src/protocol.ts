@@ -20,6 +20,7 @@ type Protocol = {
   }
   listSessions: { request: { seedUrl: string }; reply: { sessions: SessionView[]; legacyActive?: boolean } }
   openSession: { request: { sessionId: string }; reply: Record<never, never> }
+  openTriagePullRequests: { request: { urls: string[] }; reply: Record<never, never> }
   startBatch: {
     request: { items: SessionInput[]; choice?: ReviewChoice }
     reply: BatchResult
@@ -48,7 +49,7 @@ function parseSessionInput(value: unknown): SessionInput | undefined {
 export function parseRequest(message: unknown): Request | undefined {
   if (!message || typeof message !== 'object' || !('kind' in message)) return
   const fields = message as Record<string, unknown>
-  const { kind, seedUrl, seedUrls, sessionId, items } = fields
+  const { kind, seedUrl, seedUrls, sessionId, items, urls } = fields
   switch (kind) {
     case 'startSession': {
       const session = parseSessionInput(fields)
@@ -60,6 +61,9 @@ export function parseRequest(message: unknown): Request | undefined {
       return
     case 'openSession':
       if (typeof sessionId === 'string') return { kind, sessionId }
+      return
+    case 'openTriagePullRequests':
+      if (Array.isArray(urls) && urls.length && urls.every((url) => typeof url === 'string')) return { kind, urls }
       return
     case 'startBatch': {
       if (!Array.isArray(items) || !items.length || items.length > batchLimit) return

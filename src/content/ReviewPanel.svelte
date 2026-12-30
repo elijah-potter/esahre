@@ -2,8 +2,15 @@
   import { onMount } from 'svelte'
   import { isBusy, type Preset, type SessionView } from '../protocol.ts'
   import type { ReviewChoice } from '../review.ts'
-  import { renderAnswer } from './markdown.ts'
-  import { listSessions, openSession, openSettings, startSession } from './ProtocolClient.ts'
+  import { answerPullRequests, renderAnswer } from './markdown.ts'
+  import {
+    listSessions,
+    openAndReviewTriagePullRequests,
+    openSession,
+    openSettings,
+    openTriagePullRequests,
+    startSession,
+  } from './ProtocolClient.ts'
   import ReviewButton from './ReviewButton.svelte'
 
   let {
@@ -22,6 +29,8 @@
   let sessions = $state.raw(initialSessions())
   let note = $state('')
   let starting = $state(false)
+  let reviewing = $state(false)
+  let reviewStatus = $state('')
   let reading = $state(false)
   let legacyActive = $state(false)
   let revision = 0
@@ -85,6 +94,27 @@
     }
   }
 
+  async function openPullRequests(urls: string[]) {
+    try {
+      await openTriagePullRequests(urls)
+    } catch (error) {
+      note = message(error)
+    }
+  }
+
+  async function openAndReview(urls: string[]) {
+    if (reviewing) return
+    reviewing = true
+    reviewStatus = ''
+    try {
+      reviewStatus = await openAndReviewTriagePullRequests(target, urls)
+    } catch (error) {
+      reviewStatus = message(error)
+    } finally {
+      reviewing = false
+    }
+  }
+
   export function start(choice: ReviewChoice) {
     void launch(triage ? 'triage' : 'review', choice)
   }
@@ -123,6 +153,9 @@
     </button>
   {/if}
   <span role="status" class="error">{note}</span>
+  {#if reviewStatus}
+    <span role="status">{reviewStatus}</span>
+  {/if}
   {#if legacyActive}
     <span role="status">Waiting for an existing run to finish…</span>
   {/if}
@@ -143,6 +176,24 @@
   {/if}
 {/snippet}
 
+{#snippet triagePullRequests(session: SessionView)}
+  {const urls = $derived(session.phase === 'complete' ? answerPullRequests(session.text) : [])}
+  {#if urls.length}
+    <button type="button" class="open-prs" onclick={(event) => event.isTrusted && openPullRequests(urls)}>
+      Open PRs ({urls.length})
+    </button>
+    <button
+      type="button"
+      class="open-review-prs"
+      disabled={reviewing}
+      aria-busy={reviewing}
+      onclick={(event) => event.isTrusted && openAndReview(urls)}
+    >
+      Open PRs &amp; Review
+    </button>
+  {/if}
+{/snippet}
+
 {#snippet startTime(startedAt?: number)}
   {#if startedAt !== undefined}
     <time datetime={new Date(startedAt).toISOString()}>{startDate.format(startedAt)}</time>
@@ -159,6 +210,7 @@
       {@render sessionBody(latestTriage)}
       <div class="triage-actions">
         {@render openSessionButton(latestTriage)}
+        {@render triagePullRequests(latestTriage)}
       </div>
     </section>
   {/if}
@@ -182,6 +234,7 @@
             <td>
               <div>
                 {@render openSessionButton(session)}
+                {@render triagePullRequests(session)}
               </div>
             </td>
           </tr>

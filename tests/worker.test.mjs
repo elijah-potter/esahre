@@ -322,6 +322,24 @@ test('Session start times come from Hermes and a triage keeps its original answe
   assert.equal(requests.filter((request) => request === 'GET /api/sessions/older').length, 1)
 })
 
+test('Triage opens its session in a normal tab and only opens unique GitHub PRs in the background', async () => {
+  await reloadWorker()
+  store.earlier = { seedUrl: triage, runId: null }
+  assert.equal(await open('earlier', pr), null)
+  assert.deepEqual(await open('earlier', triage), { kind: 'openSession' })
+  const request = {
+    kind: 'openTriagePullRequests',
+    urls: [`${pr}/files`, seed, 'https://example.com/a/b/pull/1', 'https://github.com/a/b/issues/1', `${seed}2`],
+  }
+  assert.equal(await message(request, pr), null)
+  assert.deepEqual(await message(request, triage), { kind: request.kind })
+  assert.deepEqual(opened, [
+    { url: 'https://chat.example/#/earlier', windowId: 5, active: true },
+    { url: seed, windowId: 5, active: false },
+    { url: `${seed}2`, windowId: 5, active: false },
+  ])
+})
+
 test('Batch validates the repository and limit, then submits each unique PR and skips active runs', async (t) => {
   const { posts } = await serveHermes(t, (req, res, attempts) =>
     json(res, req.method === 'POST' ? { run_id: `job-${attempts.length}` } : { status: 'running' }),

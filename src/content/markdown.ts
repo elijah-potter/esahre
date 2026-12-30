@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify'
 import { Marked } from 'marked'
+import { pullRequestUrls } from '../review.ts'
 
 const markdown = new Marked({
   renderer: { html: () => '', image: () => '' },
@@ -52,6 +53,15 @@ function answer(text: string): DocumentFragment {
     link.rel = 'noopener noreferrer'
   }
   return result
+}
+
+export function answerPullRequests(text: string): string[] {
+  try {
+    const links = [...answer(text).querySelectorAll<HTMLAnchorElement>('a[href]')]
+    return pullRequestUrls(links.map((link) => link.href))
+  } catch {
+    return []
+  }
 }
 
 export function renderAnswer(text: string) {

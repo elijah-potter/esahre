@@ -6,6 +6,11 @@ export function prUrl(url: string): string | null {
   return origin === 'https://github.com' && match ? origin + match[0] : null
 }
 
+export function pullRequestUrls(urls: string[]): string[] {
+  const canonical = urls.map((url) => prUrl(url)?.toLowerCase()).filter((url) => url !== undefined)
+  return [...new Set(canonical)]
+}
+
 export const batchLimit = 25
 
 export function prListRepo(url: string): string | null {

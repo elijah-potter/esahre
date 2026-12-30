@@ -14,6 +14,7 @@ import {
   hostPattern,
   prListRepo,
   prUrl,
+  pullRequestUrls,
   type ReviewChoice,
   type SavedSettings,
   type SourceTab,
@@ -469,6 +470,16 @@ async function handleOpenSession(request: RequestOf<'openSession'>, tab: Request
   return reply(request.kind, {})
 }
 
+async function handleOpenTriagePullRequests(request: RequestOf<'openTriagePullRequests'>, tab: RequestTab) {
+  if (!prListRepo(tab.url ?? '')) {
+    return
+  }
+  for (const url of pullRequestUrls(request.urls)) {
+    await chrome.tabs.create({ url, windowId: tab.windowId, active: false })
+  }
+  return reply(request.kind, {})
+}
+
 async function handleStartBatch(request: RequestOf<'startBatch'>, url: string) {
   if (
     !isBatchForRepo(
@@ -522,6 +533,8 @@ function handleRequest(request: Request, tab: RequestTab): Promise<Reply | undef
       return handleStartSession(request, url)
     case 'openSession':
       return handleOpenSession(request, tab)
+    case 'openTriagePullRequests':
+      return handleOpenTriagePullRequests(request, tab)
     case 'startBatch':
       return handleStartBatch(request, url)
     case 'getBatchStatus':

@@ -1,5 +1,12 @@
 import type { BatchResult, Kind, Preset, PromptSettings, ReplyOf, RequestOf } from '../protocol.ts'
-import { actionsDiagnosisPrompt, defaultReviewPrompt, defaultTriagePrompt, type ReviewChoice } from '../review.ts'
+import {
+  actionsDiagnosisPrompt,
+  batchLimit,
+  defaultReviewPrompt,
+  defaultTriagePrompt,
+  prListRepo,
+  type ReviewChoice,
+} from '../review.ts'
 
 const defaultPrompts = { review: defaultReviewPrompt, diagnosis: actionsDiagnosisPrompt, triage: defaultTriagePrompt }
 
@@ -27,6 +34,8 @@ export const listSessions = (seedUrl: string) => send({ kind: 'listSessions', se
 
 export const openSession = (sessionId: string) => send({ kind: 'openSession', sessionId })
 
+export const openTriagePullRequests = (urls: string[]) => send({ kind: 'openTriagePullRequests', urls })
+
 export async function startBatch(seedUrls: string[], choice?: ReviewChoice) {
   const prompts = await getPromptSettings()
   const items = seedUrls.map((url) => sessionInput(prompts, 'review', url))
@@ -42,6 +51,22 @@ export function batchSummary({ accepted, failed, unconfirmed, skipped }: BatchRe
   ]
     .filter(Boolean)
     .join(' ')
+}
+
+export async function openAndReviewTriagePullRequests(target: string, urls: string[]) {
+  await openTriagePullRequests(urls)
+  const repo = prListRepo(target)
+  const eligible = repo ? urls.filter((url) => url.startsWith(`${repo}/pull/`)) : []
+  if (!eligible.length) return 'No linked PRs are in this repository.'
+  const total: BatchResult = { accepted: 0, failed: 0, unconfirmed: 0, skipped: 0 }
+  for (let index = 0; index < eligible.length; index += batchLimit) {
+    const result = await startBatch(eligible.slice(index, index + batchLimit))
+    total.accepted += result.accepted
+    total.failed += result.failed
+    total.unconfirmed += result.unconfirmed
+    total.skipped += result.skipped
+  }
+  return batchSummary(total)
 }
 
 export const getBatchStatus = async (seedUrls: string[]) => (await send({ kind: 'getBatchStatus', seedUrls })).states

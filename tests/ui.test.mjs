@@ -355,6 +355,86 @@ test('Triage starts once from an empty filtered PR list and restores its result 
   assert.ok(calls.filter(({ kind }) => kind === 'listSessions').some(({ seedUrl }) => seedUrl === triage))
 })
 
+test('The newest triage is shown above history and each action uses its own session', async (t) => {
+  const listUrl = 'https://github.com/Automattic/harper/pulls'
+  const win = await page(t, '<main id="repo-content-pjax-container"></main>', listUrl)
+  const panels = capturePanels(win)
+  const click = captureTrustedClick(win)
+  const requests = []
+  const earlierPr = `${pr.toLowerCase()}1`
+  const latestPr = `${pr.toLowerCase()}2`
+  const otherPr = 'https://github.com/another/repo/pull/11'
+  const earlierAt = Date.UTC(2026, 4, 1, 12)
+  const latestAt = Date.UTC(2026, 4, 2, 12)
+  const earlier = { ...complete(`Earlier answer: [PR](${earlierPr})`, 'earlier'), startedAt: earlierAt }
+  const latest = {
+    ...complete(
+      `Latest answer: [PR](${latestPr}/files), [duplicate](${latestPr}), ${otherPr}, [external](https://example.com/a/b/pull/1), [unsafe](javascript:alert)`,
+      'latest',
+    ),
+    startedAt: latestAt,
+  }
+  win.chrome = {
+    runtime: {
+      sendMessage: async (request) => {
+        if (request.kind === 'listSessions') return history(earlier, complete('Undated answer', 'undated'), latest)
+        requests.push(structuredClone(request))
+        if (request.kind === 'getPromptSettings') return { kind: request.kind, prompts: { review: 'Check the tests.' } }
+        if (request.kind === 'startBatch') {
+          return { kind: request.kind, accepted: 1, failed: 0, unconfirmed: 0, skipped: 0 }
+        }
+        return { kind: request.kind }
+      },
+    },
+  }
+  win.eval(await bundle('src/content/index.ts'))
+  await delay(5)
+  const panel = panels.find((root) => root.host.matches('.hermes-pr-triage'))
+  const primary = panel.querySelector('.latest-triage')
+  assert.match(primary.querySelector('article').textContent, /Latest answer/)
+  assert.equal(primary.querySelector('time').getAttribute('datetime'), new Date(latestAt).toISOString())
+  assert.equal(panel.querySelectorAll('article').length, 1)
+  const [olderRow, undatedRow] = panel.querySelectorAll('.triage-history tbody tr')
+  assert.equal(olderRow.querySelector('time').getAttribute('datetime'), new Date(earlierAt).toISOString())
+  assert.match(undatedRow.textContent, /Start time unknown/)
+  assert.equal(undatedRow.querySelector('.open-prs'), null)
+  assert.equal(undatedRow.querySelector('.open-review-prs'), null)
+  const reviewLatest = primary.querySelector('.open-review-prs')
+  const reviewEarlier = olderRow.querySelector('.open-review-prs')
+  primary.querySelector('.open-prs').click()
+  reviewLatest.click()
+  assert.deepEqual(requests, [])
+  click(primary.querySelector('.open-prs'))
+  click(olderRow.querySelector('.open'))
+  click(olderRow.querySelector('.open-prs'))
+  await delay(0)
+  assert.deepEqual(requests, [
+    { kind: 'openTriagePullRequests', urls: [latestPr, otherPr] },
+    { kind: 'openSession', sessionId: 'earlier' },
+    { kind: 'openTriagePullRequests', urls: [earlierPr] },
+  ])
+  requests.length = 0
+  click(reviewLatest)
+  click(reviewLatest)
+  await delay(0)
+  assert.match(panel.textContent, /Accepted by Hermes: 1\./)
+  click(reviewEarlier)
+  await delay(0)
+  assert.deepEqual(requests, [
+    { kind: 'openTriagePullRequests', urls: [latestPr, otherPr] },
+    { kind: 'getPromptSettings' },
+    { kind: 'startBatch', items: [{ seedUrl: latestPr, input: `Check the tests.\n\n${latestPr}` }], choice: undefined },
+    { kind: 'openTriagePullRequests', urls: [earlierPr] },
+    { kind: 'getPromptSettings' },
+    {
+      kind: 'startBatch',
+      items: [{ seedUrl: earlierPr, input: `Check the tests.\n\n${earlierPr}` }],
+      choice: undefined,
+    },
+  ])
+  assert.match(primary.querySelector('article').textContent, /Latest answer/)
+})
+
 test('The triage toolbar applies a choice to both the first run and a rerun', async (t) => {
   const win = await page(
     t,
