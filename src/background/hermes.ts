@@ -43,8 +43,19 @@ async function request(config: Settings, path: string, init: RequestInit, expect
   return data as Record<string, unknown>
 }
 
+function sessionStart(session: unknown): number | undefined {
+  if (!session || typeof session !== 'object' || !('started_at' in session)) return
+  const value = session.started_at
+  if (typeof value === 'number' && value > 0 && value <= 8.64e12) return value * 1000
+}
+
+export async function readSessionStart(config: Settings, id: string): Promise<number | undefined> {
+  const { session } = await request(config, `/api/sessions/${encodeURIComponent(id)}`, { method: 'GET' })
+  return sessionStart(session)
+}
+
 /** Prepare a new review's session before any run can add messages to it. */
-export async function prepareArchivedSession(config: Settings, id: string): Promise<void> {
+export async function prepareArchivedSession(config: Settings, id: string): Promise<number | undefined> {
   const headers = { 'Content-Type': 'application/json' }
   await request(config, '/api/sessions', { method: 'POST', headers, body: JSON.stringify({ id }) }, 'session-exists')
   const { session } = await request(config, `/api/sessions/${encodeURIComponent(id)}`, {
@@ -62,6 +73,7 @@ export async function prepareArchivedSession(config: Settings, id: string): Prom
   ) {
     throw new Error('Hermes did not confirm the session archive. Check the server version or retry.')
   }
+  return sessionStart(session)
 }
 
 function providerModels(value: unknown): ModelOption[] {
@@ -143,15 +155,17 @@ export async function readRun(config: Settings, id: string): Promise<Progress> {
   }
 }
 
-export async function readSession(config: Settings, id: string): Promise<string | undefined> {
+export async function readSession(config: Settings, id: string, originalTurn = false): Promise<string | undefined> {
   const { data } = await request(config, `/api/sessions/${encodeURIComponent(id)}/messages`, { method: 'GET' })
   if (!Array.isArray(data)) throw new Error('Hermes returned no session messages. Check the server version.')
   const messages = data.filter((message) => message && typeof message === 'object' && !message.display_kind)
-  const lastInput = messages.findLastIndex(({ role }) => role === 'user')
-  return messages
-    .slice(lastInput + 1)
-    .findLast(
-      ({ role, content, tool_calls }) =>
-        role === 'assistant' && typeof content === 'string' && content.trim() && !tool_calls?.length,
-    )?.content
+  const turnStart = originalTurn
+    ? messages.findIndex(({ role }) => role === 'user')
+    : messages.findLastIndex(({ role }) => role === 'user')
+  const turnEnd = messages.findIndex(({ role }, index) => index > turnStart && role === 'user')
+  const turn = messages.slice(turnStart + 1, turnEnd === -1 ? undefined : turnEnd)
+  return turn.findLast(
+    ({ role, content, tool_calls }) =>
+      role === 'assistant' && typeof content === 'string' && content.trim() && !tool_calls?.length,
+  )?.content
 }

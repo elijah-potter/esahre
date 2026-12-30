@@ -75,7 +75,7 @@ button:enabled:hover {
     animation: none;
   }
 }
-.open::before {
+section[aria-label="Hermes session"] .open::before {
   content: "";
   width: 12px;
   height: 10px;
@@ -223,4 +223,27 @@ th {
   border: 1px solid var(--line);
   padding: 5px 10px;
   overflow-wrap: normal;
+}
+.latest-triage h3 {
+  font-size: 1.25em;
+}
+.latest-triage p > time {
+  color: var(--fgColor-muted, #59636e);
+}
+.triage-actions {
+  margin-top: 8px;
+}
+.triage-history {
+  display: table;
+  width: 100%;
+  margin-top: 16px;
+}
+.triage-history caption {
+  padding-bottom: 6px;
+  text-align: left;
+  font-weight: 600;
+}
+.triage-history th {
+  text-align: left;
+  background: var(--muted);
 }

@@ -17,13 +17,14 @@ import {
   type SavedSettings,
   type SourceTab,
   seedUrl,
+  sessionUrl,
   splitOptions,
 } from '../review.ts'
-import { listModels, prepareArchivedSession, readRun, readSession, startRun } from './hermes.ts'
+import { listModels, prepareArchivedSession, readRun, readSession, readSessionStart, startRun } from './hermes.ts'
 
 type RequestTab = SourceTab & { url?: string }
-type SessionRecord = { seedUrl: string | null; runId: string | null }
-type Pending = { scope: string; url: string } & (
+type SessionRecord = { seedUrl: string | null; runId: string | null; startedAt?: number }
+type Pending = { scope: string; url: string; startedAt?: number } & (
   | { queued: true; key: string; input: string; options: ReviewChoice }
   | { queued: false; failure?: string }
 )
@@ -57,6 +58,7 @@ async function getConfig(): Promise<SavedSettings | undefined> {
 }
 
 const saveSession = (id: string, record: SessionRecord) => local.set({ [id]: record })
+const startTime = (startedAt?: number) => (startedAt === undefined ? {} : { startedAt })
 
 function sessionRecord(value: unknown): SessionRecord | undefined {
   if (
@@ -67,7 +69,8 @@ function sessionRecord(value: unknown): SessionRecord | undefined {
     'runId' in value &&
     (typeof value.runId === 'string' || value.runId === null)
   ) {
-    return { seedUrl: value.seedUrl, runId: value.runId }
+    const startedAt = 'startedAt' in value && typeof value.startedAt === 'number' ? value.startedAt : undefined
+    return { seedUrl: value.seedUrl, runId: value.runId, ...startTime(startedAt) }
   }
 }
 
@@ -88,19 +91,20 @@ async function submit(config: SavedSettings, id: string, pending: Extract<Pendin
   const { scope, url, options, key, input } = pending
   const started = { scope, url, queued: false } as const
   await savePending(id, started)
-  const preparationError =
+  const prepared =
     typeof input === 'string' ? await prepareArchivedSession(config, id).catch(errorText) : unstartedSubmission
-  if (preparationError !== undefined) {
-    await savePending(id, { ...started, failure: preparationError })
+  if (typeof prepared === 'string') {
+    await savePending(id, { ...started, failure: prepared })
     await chrome.alarms.clear(alarmName(id))
     return
   }
   try {
     const runId = await startRun({ ...config, ...options }, input, key, id)
-    await saveSession(id, { seedUrl: seedUrl(url), runId })
+    await saveSession(id, { seedUrl: seedUrl(url), runId, ...startTime(prepared) })
   } catch (error) {
-    if (error instanceof Error && 'status' in error && (error.status === 400 || error.status === 409)) {
-      await savePending(id, { ...started, failure: errorText(error) })
+    const rejected = error instanceof Error && 'status' in error && (error.status === 400 || error.status === 409)
+    if (rejected || prepared !== undefined) {
+      await savePending(id, { ...started, ...startTime(prepared), ...(rejected && { failure: errorText(error) }) })
     }
     await chrome.alarms.clear(alarmName(id))
     return
@@ -137,9 +141,10 @@ async function begin(config: SavedSettings, session: SessionInput, choice?: Revi
   return id
 }
 
-async function readOutcome(config: SavedSettings, id: string): Promise<SessionView> {
+async function readOutcome(config: SavedSettings, id: string, target: string | null): Promise<SessionView> {
   try {
-    const text = await readSession(config, id)
+    const triage = target !== null && prListRepo(target) !== null
+    const text = await readSession(config, id, triage)
     return text
       ? { id, phase: 'complete', text }
       : { id, phase: 'unavailable', message: 'No result is available in Hermes.' }
@@ -155,7 +160,7 @@ async function poll(config: SavedSettings, id: string, record: SessionRecord, ru
   }
   if (progress.phase === 'failed') {
     if (progress.expired) {
-      const outcome = await readOutcome(config, id)
+      const outcome = await readOutcome(config, id, record.seedUrl)
       if (outcome.phase === 'complete') {
         await saveSession(id, { ...record, runId: null })
         return outcome
@@ -164,10 +169,11 @@ async function poll(config: SavedSettings, id: string, record: SessionRecord, ru
     return { id, phase: 'failed', message: progress.message }
   }
   const sessionId = validId(progress.session) ? progress.session : id
-  const outcome = await readOutcome(config, sessionId)
+  const outcome = await readOutcome(config, sessionId, record.seedUrl)
   const retainedRun = outcome.phase === 'complete' && outcome.text.trim() === progress.text.trim() ? null : runId
   if (retainedRun === null || sessionId !== id) {
-    await saveSession(sessionId, { ...record, runId: retainedRun })
+    const startedAt = sessionId === id ? record.startedAt : undefined
+    await saveSession(sessionId, { seedUrl: record.seedUrl, runId: retainedRun, ...startTime(startedAt) })
   }
   if (sessionId !== id) {
     if (retainedRun) {
@@ -179,27 +185,53 @@ async function poll(config: SavedSettings, id: string, record: SessionRecord, ru
   return { id: sessionId, phase: 'complete', text: progress.text }
 }
 
+async function withSessionStart(config: SavedSettings, view: SessionView, startedAt?: number): Promise<SessionView> {
+  if (startedAt !== undefined) {
+    return { ...view, startedAt }
+  }
+  const record = sessionRecord((await local.get(view.id))[view.id])
+  if (!record) {
+    return view
+  }
+  const start = record.startedAt ?? (await readSessionStart(config, view.id).catch(() => undefined))
+  if (start === undefined) {
+    return view
+  }
+  if (record.startedAt === undefined) {
+    await saveSession(view.id, { ...record, startedAt: start })
+  }
+  return { ...view, startedAt: start }
+}
+
 async function sessionView(config: SavedSettings, id: string): Promise<SessionView | undefined> {
   return lockSession(id, async () => {
     const key = pendingKey(id)
     const data = await local.get([id, key])
     const record = sessionRecord(data[id])
-    if (record?.runId) {
-      try {
-        return await poll(config, id, record, record.runId)
-      } catch (error) {
-        return { id, phase: 'running', message: errorText(error) }
-      }
+    if (record) {
+      const view = record.runId
+        ? await poll(config, id, record, record.runId).catch(
+            (error: unknown): SessionView => ({
+              id,
+              phase: 'running',
+              message: errorText(error),
+            }),
+          )
+        : await readOutcome(config, id, record.seedUrl)
+      return withSessionStart(config, view, view.id === id ? record.startedAt : undefined)
     }
     const pending = data[key] as Pending | undefined
-    if (!record && pending?.scope === config.scope) {
+    if (pending?.scope === config.scope) {
       if (pending.queued) {
         return { id, phase: 'queued', message: 'Queued…' }
       }
-      return { id, phase: 'failed', message: pending.failure ?? uncertainSubmission, canOpen: false }
-    }
-    if (record) {
-      return readOutcome(config, id)
+      return {
+        id,
+        phase: 'failed',
+        message: pending.failure ?? uncertainSubmission,
+        canOpen: false,
+        ...startTime(pending.startedAt),
+      }
     }
   })
 }
@@ -222,7 +254,7 @@ async function migrateLegacy(config: SavedSettings, name: string): Promise<boole
       if (progress.phase === 'complete' && validId(progress.session)) {
         const id = progress.session
         await lockSession(id, async () => {
-          const outcome = await readOutcome(config, id)
+          const outcome = await readOutcome(config, id, seed)
           const runId =
             outcome.phase === 'complete' && outcome.text.trim() === progress.text.trim() ? null : state.runId
           await saveSession(id, { seedUrl: seed, runId })
@@ -392,7 +424,16 @@ async function handleListSessions(request: RequestOf<'listSessions'>, url: strin
   const data: Record<string, unknown> = await local.get(null)
   const views = await Promise.all(
     pageSessions(data, target, config.scope).map((id) =>
-      access ? sessionView(config, id) : { id, phase: 'unavailable' as const, message: accessDenied },
+      access
+        ? sessionView(config, id)
+        : {
+            id,
+            phase: 'unavailable' as const,
+            message: accessDenied,
+            ...startTime(
+              sessionRecord(data[id])?.startedAt ?? (data[pendingKey(id)] as Pending | undefined)?.startedAt,
+            ),
+          },
     ),
   )
   return reply(request.kind, {
@@ -424,7 +465,10 @@ async function handleOpenSession(request: RequestOf<'openSession'>, tab: Request
   if (sessionRecord(data[request.sessionId])?.seedUrl !== target) {
     return
   }
-  await chrome.tabs.create(splitOptions(tab, config.web, request.sessionId))
+  const options = prListRepo(target)
+    ? { url: sessionUrl(config.web, request.sessionId), windowId: tab.windowId, active: true }
+    : splitOptions(tab, config.web, request.sessionId)
+  await chrome.tabs.create(options)
   return reply(request.kind, {})
 }
 

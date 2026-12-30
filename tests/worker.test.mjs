@@ -77,7 +77,7 @@ async function body(req) {
   return JSON.parse(data)
 }
 
-async function serveHermes(t, respond = (_req, res) => res.writeHead(404).end()) {
+async function serveHermes(t, respond = (_req, res) => res.writeHead(404).end(), startedAt) {
   const sessions = new Map()
   const transcripts = new Map()
   const posts = []
@@ -87,7 +87,7 @@ async function serveHermes(t, respond = (_req, res) => res.writeHead(404).end())
     if (req.method === 'POST' && req.url === '/api/sessions') {
       const { id } = await body(req)
       if (sessions.has(id)) return json(res.writeHead(409), { error: { code: 'session_exists' } })
-      const session = { id, archived: false }
+      const session = { id, archived: false, started_at: startedAt }
       sessions.set(id, session)
       return json(res.writeHead(201), { session })
     }
@@ -99,6 +99,10 @@ async function serveHermes(t, respond = (_req, res) => res.writeHead(404).end())
       return json(res, { session })
     }
     if (req.method === 'GET' && suffix) return json(res, { data: transcripts.get(id) ?? [] })
+    if (req.method === 'GET' && id) {
+      const session = sessions.get(id)
+      return session ? json(res, { session }) : res.writeHead(404).end()
+    }
     if (req.method === 'POST' && req.url === '/v1/runs') {
       posts.push({ key: req.headers['idempotency-key'], body: await body(req) })
     }
@@ -291,6 +295,31 @@ test('Triage forwards its input and matches filtered PR lists', async (t) => {
     [sessionId],
   )
   assert.deepEqual((await list()).sessions, [])
+})
+
+test('Session start times come from Hermes and a triage keeps its original answer', async (t) => {
+  const startedAt = 1_700_000_000.25
+  const { sessions, transcripts, requests } = await serveHermes(
+    t,
+    (_req, res) => json(res, { status: 'running', run_id: 'triage-run' }),
+    startedAt,
+  )
+  await reloadWorker()
+  const { sessionId } = await start(triage, 'Triage', triage)
+  store.older = { seedUrl: triage, runId: null }
+  store.undated = { seedUrl: triage, runId: null }
+  sessions.set('older', { id: 'older', started_at: startedAt - 150 })
+  transcripts.set('older', [...answer('Original triage'), ...answer('Follow-up')])
+  transcripts.set('undated', answer('Undated triage'))
+  const views = Object.fromEntries((await list(triage, triage)).sessions.map((view) => [view.id, view]))
+  assert.equal(views[sessionId].startedAt, startedAt * 1000)
+  assert.equal(views.older.startedAt, (startedAt - 150) * 1000)
+  assert.equal(views.older.text, 'Original triage')
+  assert.equal(views.undated.startedAt, undefined)
+  await reloadWorker()
+  await list(triage, triage)
+  assert.ok(!requests.includes(`GET /api/sessions/${sessionId}`))
+  assert.equal(requests.filter((request) => request === 'GET /api/sessions/older').length, 1)
 })
 
 test('Batch validates the repository and limit, then queues each seed once while it is busy', async () => {

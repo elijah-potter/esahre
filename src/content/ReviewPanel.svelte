@@ -26,6 +26,18 @@
   let legacyActive = $state(false)
   let revision = 0
 
+  const [latestTriage, ...previousTriages] = $derived(
+    triage ? sessions.toSorted((left, right) => (right.startedAt ?? 0) - (left.startedAt ?? 0)) : [],
+  )
+  const startDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+  const triageStatus = {
+    queued: 'Queued',
+    submitting: 'Starting',
+    running: 'In progress',
+    complete: 'Complete',
+    failed: 'Failed',
+    unavailable: 'Unavailable',
+  }
   const message = (error: unknown) => (error instanceof Error ? error.message : 'Hermes request failed.')
 
   async function refresh() {
@@ -114,17 +126,73 @@
     <span role="status">Waiting for an existing run to finish…</span>
   {/if}
 </div>
-{#each sessions as session (session.id)}
-  <section aria-label="Hermes session">
-    {#if session.phase === 'complete'}
-      <article aria-label={host.ariaLabel} {@attach renderAnswer(session.text)}></article>
-    {:else}
-      <span role="status" class={session.phase === 'failed' || session.phase === 'unavailable' ? 'error' : ''}>
-        {session.message}
-      </span>
-    {/if}
-    {#if session.canOpen !== false && session.phase !== 'queued' && session.phase !== 'submitting'}
-      <button type="button" class="open" onclick={(event) => event.isTrusted && open(session.id)}>Open session</button>
-    {/if}
-  </section>
-{/each}
+{#snippet sessionBody(session: SessionView)}
+  {#if session.phase === 'complete'}
+    <article aria-label={host.ariaLabel} {@attach renderAnswer(session.text)}></article>
+  {:else}
+    <span role="status" class={session.phase === 'failed' || session.phase === 'unavailable' ? 'error' : ''}>
+      {session.message}
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet openSessionButton(session: SessionView)}
+  {#if session.canOpen !== false && session.phase !== 'queued' && session.phase !== 'submitting'}
+    <button type="button" class="open" onclick={(event) => event.isTrusted && open(session.id)}>Open session</button>
+  {/if}
+{/snippet}
+
+{#snippet startTime(startedAt?: number)}
+  {#if startedAt !== undefined}
+    <time datetime={new Date(startedAt).toISOString()}>{startDate.format(startedAt)}</time>
+  {:else}
+    <span>Start time unknown</span>
+  {/if}
+{/snippet}
+
+{#if triage}
+  {#if latestTriage}
+    <section aria-label="Latest triage" class="latest-triage">
+      <h3>Latest triage</h3>
+      <p>{@render startTime(latestTriage.startedAt)}</p>
+      {@render sessionBody(latestTriage)}
+      <div class="triage-actions">
+        {@render openSessionButton(latestTriage)}
+      </div>
+    </section>
+  {/if}
+  {#if previousTriages.length}
+    <table class="triage-history">
+      <caption>
+        Previous triages
+      </caption>
+      <thead>
+        <tr>
+          <th scope="col">Started</th>
+          <th scope="col">Status</th>
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each previousTriages as session (session.id)}
+          <tr>
+            <td>{@render startTime(session.startedAt)}</td>
+            <td>{triageStatus[session.phase]}</td>
+            <td>
+              <div>
+                {@render openSessionButton(session)}
+              </div>
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {/if}
+{:else}
+  {#each sessions as session (session.id)}
+    <section aria-label="Hermes session">
+      {@render sessionBody(session)}
+      {@render openSessionButton(session)}
+    </section>
+  {/each}
+{/if}

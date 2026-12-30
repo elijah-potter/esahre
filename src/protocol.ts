@@ -5,7 +5,7 @@ export type PromptSettings = Partial<Record<Preset, string>>
 export type SessionInput = { seedUrl: string; input: string }
 export type ModelOption = { id: string; provider: string; label: string }
 export type ListState = 'idle' | 'queued' | 'submitting' | 'running' | 'complete' | 'failed'
-export type SessionView = { id: string; canOpen?: false } & (
+export type SessionView = { id: string; canOpen?: false; startedAt?: number } & (
   | { phase: 'complete'; text: string }
   | { phase: 'queued' | 'submitting' | 'running' | 'failed' | 'unavailable'; message: string }
 )

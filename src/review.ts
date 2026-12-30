@@ -131,11 +131,13 @@ export function previousPermissions({ api, web }: Pick<Settings, 'api' | 'web'>)
 
 export type SourceTab = { id: number; windowId: number; pinned: boolean; splitViewId?: number }
 
+export const sessionUrl = (web: string, session: string) => `${web}/#/${encodeURIComponent(session)}`
+
 /** Chrome places the new tab on the right. Hermes routes saved chats by their session ID. */
 export function splitOptions(tab: SourceTab, web: string, session: string) {
   if ((tab.splitViewId ?? -1) !== -1) throw new Error('Separate the current split before opening this session.')
   return {
-    url: `${web}/#/${encodeURIComponent(session)}`,
+    url: sessionUrl(web, session),
     splitWithTabId: tab.id,
     windowId: tab.windowId,
     pinned: tab.pinned,
