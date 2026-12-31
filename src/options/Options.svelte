@@ -90,7 +90,15 @@
   <header>
     <GitPullRequest aria-hidden="true" class="extension-icon" size={44} />
     <div>
-      <h1>Hermes PR Review</h1>
+      <h1>
+        <button type="button" class="brand" aria-label="ESAHRE: Elijah's Super Awesome Hermes Review Extension">
+          {#each "Elijah's Super Awesome Hermes Review Extension".split(' ') as word}
+            <span
+              >{word[0]}<i><b>{word.slice(1)}</b></i></span
+            >
+          {/each}
+        </button>
+      </h1>
       <p>Review pull requests on GitHub without posting a comment.</p>
     </div>
   </header>
